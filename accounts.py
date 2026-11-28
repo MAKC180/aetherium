@@ -1,5 +1,5 @@
 # accounts.py — аккаунты игроков: вход, регистрация, смена пароля, удаление.
-# Список лежит в отдельном репозитории MAKC180/flauncher-players (файл players.json).
+# Список лежит в отдельном репозитории MAKC180/aetherium-players (файл players.json).
 # Пароли не хранятся — только «соль» и «отпечаток» (хэш) пароля.
 
 import os
@@ -11,14 +11,14 @@ import secrets     # случайная «соль»
 import hashlib
 import requests
 
-REPO = "MAKC180/flauncher-players"
+REPO = "MAKC180/aetherium-players"
 FILE_URL = "https://api.github.com/repos/" + REPO + "/contents/players.json"
 TOKEN_FILE_NAME = "players_token.txt"   # ключ доступа к репозиторию аккаунтов
 ITERATIONS = 200_000                    # сколько раз «перемешивать» пароль
 
 
 def read_token():
-    # В Flauncher.exe ключ лежит во временной папке программы (sys._MEIPASS),
+    # В Aetherium.exe ключ лежит во временной папке программы (sys._MEIPASS),
     # а при запуске launcher.py — рядом с кодом.
     folder = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(folder, TOKEN_FILE_NAME), "r", encoding="utf-8") as f:

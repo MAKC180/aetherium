@@ -7,7 +7,7 @@ import requests   # библиотека для скачивания из инт
 import accounts   # отсюда берём запрос к GitHub с ключом
 from concurrent.futures import ThreadPoolExecutor, as_completed   # скачивание по нескольку файлов сразу
 
-REPO = "MAKC180/flauncher-pack"   # репозиторий сборки на GitHub
+REPO = "MAKC180/aetherium-pack"   # репозиторий сборки на GitHub
 DOWNLOAD_THREADS = 6              # сколько файлов качать одновременно
 
 

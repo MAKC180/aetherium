@@ -11,8 +11,8 @@ import pack_sync     # наш файл pack_sync.py — синхронизаци
 NICKNAME = "HE_MAKC"           # ник игрока
 RAM = "6G"                     # сколько памяти отдать игре
 
-# Папка игры: C:\Users\<имя>\AppData\Roaming\.flauncher
-GAME_DIR = os.path.join(os.environ["APPDATA"], ".flauncher")
+# Папка игры: C:\Users\<имя>\AppData\Roaming\.aetherium
+GAME_DIR = os.path.join(os.environ["APPDATA"], ".aetherium")
 
 
 def show_status(text):
@@ -62,7 +62,7 @@ options = {
     "uuid": offline_uuid(NICKNAME),
     "token": "0",                       # «пустой» токен — вход без аккаунта Microsoft
     "jvmArguments": ["-Xmx" + RAM],     # лимит памяти для игры
-    "launcherName": "Flauncher",
+    "launcherName": "Aetherium",
     "launcherVersion": "0.1",
 }
 command = mll.command.get_minecraft_command(version_id, GAME_DIR, options)

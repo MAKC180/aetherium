@@ -19,13 +19,20 @@ from tkinter import ttk, messagebox
 import minecraft_launcher_lib as mll
 import pack_sync
 import updater
-import accounts      # вход и регистрация (репозиторий flauncher-players)
+import accounts      # вход и регистрация (репозиторий aetherium-players)
 import server_status # включён ли сервер и кто на нём играет
+import installer     # установка в постоянную папку, ярлыки, переезд со старого имени
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "0.15"
-GAME_DIR = os.path.join(os.environ["APPDATA"], ".flauncher")
-SETTINGS_FILE = os.path.join(GAME_DIR, "flauncher_settings.json")
+LAUNCHER_VERSION = "0.16"
+
+# Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
+# делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
+if installer.install_if_needed(LAUNCHER_VERSION):
+    sys.exit(0)
+
+GAME_DIR = installer.get_game_dir()   # %APPDATA%\.aetherium (старую .flauncher переименует сама)
+SETTINGS_FILE = os.path.join(GAME_DIR, installer.SETTINGS_NAME)
 MIN_RAM = 2           # меньше 2 ГБ сборка точно не запустится
 NICK_RULE = r"[A-Za-z0-9_]{3,16}"   # ник: 3–16 символов, латиница, цифры и _ (так требует Minecraft)
 
@@ -613,7 +620,7 @@ tk.Button(window, text="Нет аккаунта? Регистрация", font=(
 # Кнопка «Настройки» (шестерёнка) в правом верхнем углу.
 # При нажатии раскрывается меню: «Моды» и «Расположение папки».
 def open_game_folder():
-    # Открываем папку лаунчера (%APPDATA%\.flauncher) в Проводнике
+    # Открываем папку лаунчера (%APPDATA%\.aetherium) в Проводнике
     os.makedirs(GAME_DIR, exist_ok=True)
     os.startfile(GAME_DIR)
 
@@ -657,6 +664,18 @@ threading.Thread(target=updater.cleanup_old, daemon=True).start()
 threading.Thread(target=watch_server, daemon=True).start()
 
 window.protocol("WM_DELETE_WINDOW", on_window_close)   # что делать при нажатии крестика
+
+def tell_about_install(old_file):
+    # Лаунчер только что установился — объясняем, что произошло
+    messagebox.showinfo("Aetherium установлен",
+                        "Ярлык «Aetherium» теперь на рабочем столе и в меню «Пуск» — "
+                        "дальше запускай лаунчер через него.\n\n"
+                        "Файл, который ты запускал, больше не нужен, его можно удалить:\n" + old_file)
+
+
+old_file = installer.installed_from()
+if old_file:
+    window.after(500, tell_about_install, old_file)
 
 check_messages()     # начинаем проверять «почтовый ящик»
 window.mainloop()    # показываем окно и ждём действий игрока

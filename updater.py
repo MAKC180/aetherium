@@ -7,14 +7,14 @@ import subprocess
 import requests
 import accounts   # запрос к GitHub с ключом (больше лимит запросов)
 
-REPO = "MAKC180/flauncher"   # репозиторий лаунчера, в Releases лежат готовые .exe
+REPO = "MAKC180/aetherium"   # репозиторий лаунчера, в Releases лежат готовые .exe
 # Как называется файл лаунчера в релизе. Раньше лаунчер звался Flauncher —
 # в релизе лежат оба файла (одинаковые), чтобы старые версии тоже нашли обновление.
 EXE_NAMES = ["Aetherium.exe", "Flauncher.exe"]
 
 
 def is_exe():
-    # True, если мы запущены как Flauncher.exe, и False, если как launcher.py.
+    # True, если мы запущены как .exe, и False, если как launcher.py.
     # PyInstaller (шаг 6) ставит в программе отметку sys.frozen.
     return getattr(sys, "frozen", False)
 
@@ -67,7 +67,7 @@ def check_for_update(current_version):
 
 def install_update(download_url, callback):
     # Скачиваем новый .exe, ставим его на место старого и запускаем.
-    exe_path = sys.executable            # путь к нашему Flauncher.exe
+    exe_path = sys.executable            # путь к нашему .exe
     new_path = exe_path + ".new"
     old_path = exe_path + ".old"
 
@@ -93,9 +93,14 @@ def install_update(download_url, callback):
     os.rename(exe_path, old_path)
     os.rename(new_path, exe_path)
 
-    # 3) Запускаем новую версию. Переменные окружения сбрасываем,
-    #    чтобы новый .exe не перепутал свои файлы со старым (особенность PyInstaller).
+    # 3) Запускаем новую версию
+    start_exe(exe_path)
+
+
+def start_exe(exe_path, args=()):
+    # Запускаем другой .exe лаунчера. Переменные окружения сбрасываем,
+    # чтобы новый .exe не перепутал свои файлы с нашими (особенность PyInstaller).
     env = os.environ.copy()
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     env.pop("_MEIPASS2", None)
-    subprocess.Popen([exe_path], env=env)
+    subprocess.Popen([exe_path] + list(args), env=env)
