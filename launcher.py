@@ -2,7 +2,8 @@
 # Окно (tkinter) + работа в фоне (поток), чтобы окно не «зависало» во время скачивания.
 
 import os
-import re            # проверка ника по шаблону
+import sys           # где лежат картинки внутри .exe
+import re           # проверка ника по шаблону
 import json          # сохранение настроек в файл
 import uuid
 import queue         # «почтовый ящик» между фоновой работой и окном
@@ -22,7 +23,7 @@ import accounts      # вход и регистрация (репозитори�
 import server_status # включён ли сервер и кто на нём играет
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "0.14"
+LAUNCHER_VERSION = "0.15"
 GAME_DIR = os.path.join(os.environ["APPDATA"], ".flauncher")
 SETTINGS_FILE = os.path.join(GAME_DIR, "flauncher_settings.json")
 MIN_RAM = 2           # меньше 2 ГБ сборка точно не запустится
@@ -516,13 +517,24 @@ def check_messages():
 
 window = tk.Tk()
 window.title("Aetherium " + LAUNCHER_VERSION)
-window.geometry("420x470")
+window.geometry("420x485")
 window.resizable(False, False)
 window.configure(bg=BG)
 
 settings = load_settings()
 
-tk.Label(window, text="Aetherium", font=("Segoe UI", 22, "bold"), bg=BG, fg=WHITE).pack(pady=(18, 10))
+# Картинки логотипа: в .exe они лежат во временной папке программы (sys._MEIPASS),
+# а при запуске launcher.py — рядом с кодом
+PICTURES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+logo_image = tk.PhotoImage(file=os.path.join(PICTURES_DIR, "logo.png"))          # лиса 64×64
+icon_image = tk.PhotoImage(file=os.path.join(PICTURES_DIR, "logo_small.png"))    # лиса 32×32
+window.iconphoto(True, icon_image)   # значок в углу окна и на панели задач (и у всех окон лаунчера)
+
+# Заголовок: лиса слева, слово «Aetherium» справа
+title_row = tk.Frame(window, bg=BG)
+title_row.pack(pady=(12, 6))
+tk.Label(title_row, image=logo_image, bg=BG).pack(side="left", padx=(0, 8))
+tk.Label(title_row, text="Aetherium", font=("Segoe UI", 22, "bold"), bg=BG, fg=WHITE).pack(side="left")
 
 # Строка «Ник»
 row = tk.Frame(window, bg=BG)
