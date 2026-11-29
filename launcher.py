@@ -25,7 +25,7 @@ import installer     # установка в постоянную папку, я
 import discord_status  # статус «Играет в Aetherium» в Discord
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "0.17"
+LAUNCHER_VERSION = "0.18"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -47,7 +47,8 @@ LIGHT_BLUE = "#7cc4f5"  # голубой — ссылки и ползунок
 TROUGH = "#1f3560"      # дорожка ползунка и подсветка шестерёнки
 FIELD = "#e3e9f2"       # поля ввода — светло-серые, не ярко-белые
 PLAY = "#f08c2a"        # оранжевая кнопка «Играть»
-PLAY_PRESSED = "#d9771a"
+PLAY_HOVER = "#f6a24e"    # чуть светлее — когда на кнопку навели мышь
+PLAY_PRESSED = "#d9771a"  # чуть темнее — в момент нажатия
 
 # «Почтовый ящик»: фоновая работа кладёт сюда сообщения, окно их забирает.
 # Так нужно, потому что менять окно tkinter можно только из главного потока.
@@ -306,20 +307,29 @@ def register_in_background(nickname, password):
 register_ui = {}
 
 
-def open_register():
-    # Окно «Регистрация» поверх основного
+def open_register(first_launch=False):
+    # Окно «Регистрация» поверх основного.
+    # first_launch=True — лаунчер открыл его сам при самом первом запуске.
     if register_ui.get("dialog"):
         register_ui["dialog"].lift()   # уже открыто — просто показать
         return
 
     dialog = tk.Toplevel(window)
     dialog.title("Регистрация")
-    dialog.geometry("360x240")
+    # Размер окна и место: по центру над окном лаунчера
+    height = 290 if first_launch else 240
+    x = window.winfo_rootx() + (window.winfo_width() - 360) // 2
+    y = window.winfo_rooty() + 60
+    dialog.geometry("360x{}+{}+{}".format(height, x, y))
     dialog.resizable(False, False)
     dialog.configure(bg=BG)
     dialog.transient(window)           # окно «привязано» к основному
 
     tk.Label(dialog, text="Новый аккаунт", font=("Segoe UI", 14, "bold"), bg=BG, fg=FG).pack(pady=(14, 8))
+    if first_launch:
+        # Подсказка для тех, кому аккаунт уже сделали
+        tk.Label(dialog, text="Создай аккаунт, чтобы играть.\nУже есть аккаунт? Просто закрой это окно.",
+                 font=("Segoe UI", 9), bg=BG, fg=MUTED).pack(pady=(0, 8))
 
     entries = {}
     for key, title, hidden in [("nick", "Ник:", False), ("pass1", "Пароль:", True), ("pass2", "Повтор:", True)]:
@@ -527,7 +537,7 @@ def check_messages():
 
 window = tk.Tk()
 window.title("Aetherium " + LAUNCHER_VERSION)
-window.geometry("420x485")
+window.geometry("420x465")
 window.resizable(False, False)
 window.configure(bg=BG)
 
@@ -612,16 +622,26 @@ players_label.pack()
 play_button = tk.Button(window, text="Играть TerraSouth Arkaim", font=("Segoe UI", 14, "bold"), padx=16,
                         bg=PLAY, fg=WHITE, activebackground=PLAY_PRESSED, activeforeground=WHITE, relief="flat",
                         command=on_play)
-play_button.pack(pady=(8, 4))
+play_button.pack(pady=(8, 12))
 
-# Кнопка «Регистрация» — неброская, под «Играть»
-tk.Button(window, text="Нет аккаунта? Регистрация", font=("Segoe UI", 9, "underline"),
-          bg=BG, fg=LIGHT_BLUE, activebackground=BG, activeforeground=WHITE,
-          relief="flat", bd=0, cursor="hand2", command=open_register).pack(pady=(0, 10))
+
+# Эффект при наведении мыши: кнопка чуть светлеет, а когда мышь уходит — снова обычная.
+# <Enter> — мышь зашла на кнопку, <Leave> — ушла с неё.
+def on_play_hover(event):
+    if str(play_button["state"]) == "normal":   # выключенную кнопку не подсвечиваем
+        play_button.config(bg=PLAY_HOVER)
+
+
+def on_play_leave(event):
+    play_button.config(bg=PLAY)
+
+
+play_button.bind("<Enter>", on_play_hover)
+play_button.bind("<Leave>", on_play_leave)
 
 
 # Кнопка «Настройки» (шестерёнка) в правом верхнем углу.
-# При нажатии раскрывается меню: «Моды» и «Расположение папки».
+# При нажатии раскрывается меню: «Моды», «Проверить моды», «Расположение папки», «Зарегистрироваться».
 def open_game_folder():
     # Открываем папку лаунчера (%APPDATA%\.aetherium) в Проводнике
     os.makedirs(GAME_DIR, exist_ok=True)
@@ -633,6 +653,8 @@ settings_menu = tk.Menu(window, tearoff=0, font=("Segoe UI", 10), bg=TROUGH, fg=
 settings_menu.add_command(label="Моды", command=open_mods)
 settings_menu.add_command(label="Проверить моды", command=check_mods)
 settings_menu.add_command(label="Расположение папки", command=open_game_folder)
+settings_menu.add_separator()   # тонкая черта — отделяет аккаунт от настроек игры
+settings_menu.add_command(label="Зарегистрироваться", command=open_register)
 
 
 def show_settings_menu():
@@ -679,6 +701,10 @@ def tell_about_install(old_file):
 old_file = installer.installed_from()
 if old_file:
     window.after(500, tell_about_install, old_file)
+
+# Самый первый запуск (лаунчер ещё ни разу не запоминал ник) — сразу предлагаем регистрацию
+if not settings.get("nickname"):
+    window.after(900, open_register, True)
 
 check_messages()     # начинаем проверять «почтовый ящик»
 window.mainloop()    # показываем окно и ждём действий игрока
