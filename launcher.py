@@ -23,9 +23,10 @@ import accounts      # вход и регистрация (репозитори�
 import server_status # включён ли сервер и кто на нём играет
 import installer     # установка в постоянную папку, ярлыки, переезд со старого имени
 import discord_status  # статус «Играет в Aetherium» в Discord
+import server_list   # добавляем наш сервер в список «Сетевая игра»
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "0.18"
+LAUNCHER_VERSION = "0.19"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -230,6 +231,14 @@ def install_and_run(nickname, password, ram_gb):
         # Моды, выключенные в окне «Моды», не скачиваем (а если уже скачаны — удаляем)
         disabled_files = pack_sync.get_disabled_files(modpack, settings["disabled_mods"])
         pack_sync.sync_pack(GAME_DIR, modpack, callback, disabled_files)
+
+        # Наш сервер — в список «Сетевая игра» (если его там ещё нет).
+        # Если что-то не получилось — не страшно, игра всё равно запустится.
+        if modpack.get("server"):
+            try:
+                server_list.add_server(GAME_DIR, modpack["server"])
+            except Exception:
+                pass
 
         options = {
             "username": nickname,
