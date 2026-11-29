@@ -22,9 +22,10 @@ import updater
 import accounts      # вход и регистрация (репозиторий aetherium-players)
 import server_status # включён ли сервер и кто на нём играет
 import installer     # установка в постоянную папку, ярлыки, переезд со старого имени
+import discord_status  # статус «Играет в Aetherium» в Discord
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "0.16"
+LAUNCHER_VERSION = "0.17"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -242,7 +243,9 @@ def install_and_run(nickname, password, ram_gb):
         status("Запускаю игру...")
         messages.put(("hide",))   # прячем окно, пока идёт игра
         # CREATE_NO_WINDOW — чтобы не выскакивало чёрное окно консоли Java
+        discord = discord_status.show_playing()   # «Играет в Aetherium» в Discord
         subprocess.run(command, cwd=GAME_DIR, creationflags=subprocess.CREATE_NO_WINDOW)
+        discord_status.hide(discord)               # игра закрыта — убираем статус
         messages.put(("show",))   # игра закрыта — показываем окно снова
         status("Игра закрыта")
     except PermissionError as error:
