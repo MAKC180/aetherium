@@ -24,9 +24,10 @@ import server_status # включён ли сервер и кто на нём и
 import installer     # установка в постоянную папку, ярлыки, переезд со старого имени
 import discord_status  # статус «Играет в Aetherium» в Discord
 import server_list   # добавляем наш сервер в список «Сетевая игра»
+import game_options  # настройки самой игры: полный экран, размер окна, язык
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "0.19"
+LAUNCHER_VERSION = "1.0"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -97,6 +98,7 @@ def load_settings():
     settings["ram"] = ram
     settings.setdefault("password", "")
     settings.setdefault("remember", True)
+    settings.setdefault("window_size", "Автоматически")   # размер окна игры (окно «Настройки Minecraft»)
     settings.setdefault("disabled_mods", [])   # названия выключенных модов (окно «Моды»)
     return settings
 
@@ -108,10 +110,10 @@ def write_settings():
         json.dump(settings, f, ensure_ascii=False)
 
 
-def save_settings(nickname, ram, password, remember):
+def save_settings(nickname, password, remember):
     # Пароль сохраняем на компьютере игрока, только если стоит галочка «Запомнить»
+    # (память и размер окна сохраняет окно «Настройки Minecraft»)
     settings["nickname"] = nickname
-    settings["ram"] = ram
     settings["password"] = password if remember else ""
     settings["remember"] = remember
     write_settings()
@@ -240,6 +242,15 @@ def install_and_run(nickname, password, ram_gb):
             except Exception:
                 pass
 
+        # Новым игрокам — русский язык в игре (если язык ещё не выбран)
+        try:
+            game_options.set_default_language(GAME_DIR)
+        except OSError:
+            pass
+
+        # Размер окна игры из «Настроек Minecraft» (в полноэкранном режиме игра его не использует)
+        width, height = game_options.window_size(settings["window_size"])
+
         options = {
             "username": nickname,
             "uuid": offline_uuid(nickname),
@@ -247,6 +258,9 @@ def install_and_run(nickname, password, ram_gb):
             "jvmArguments": ["-Xmx" + ram_gb + "G"],
             "launcherName": "Aetherium",
             "launcherVersion": LAUNCHER_VERSION,
+            "customResolution": True,          # открыть окно игры нужного размера
+            "resolutionWidth": str(width),
+            "resolutionHeight": str(height),
         }
         command = mll.command.get_minecraft_command(version_id, GAME_DIR, options)
 
@@ -433,6 +447,106 @@ def open_mods():
               bg=ACCENT, fg=WHITE, activebackground=LIGHT_BLUE, activeforeground=WHITE, relief="flat", command=on_save).pack(pady=12)
 
 
+# ---------- Окно «Настройки Minecraft» ----------
+
+def open_game_settings():
+    # Окно: полноэкранный режим, размер окна игры, язык, память
+    current = game_options.read_options(GAME_DIR)   # что сейчас стоит в самой игре
+
+    dialog = tk.Toplevel(window)
+    dialog.title("Настройки Minecraft")
+    dialog.resizable(False, False)
+    dialog.configure(bg=BG)
+    dialog.transient(window)
+    dialog.grab_set()   # пока окно открыто, основное окно не нажимается
+
+    tk.Label(dialog, text="Настройки Minecraft", font=("Segoe UI", 14, "bold"),
+             bg=BG, fg=FG).pack(pady=(12, 10), padx=20)
+
+    # 1) Полноэкранный режим — галочка
+    fullscreen_var = tk.BooleanVar(value=current.get("fullscreen") == "true")
+    tk.Checkbutton(dialog, text="Полноэкранный режим", variable=fullscreen_var,
+                   font=("Segoe UI", 11), bg=BG, fg=FG, selectcolor=BG,
+                   activebackground=BG, activeforeground=FG).pack(anchor="w", padx=20)
+
+    def add_row(title):
+        # Строчка «Название: [выбор]» — возвращает рамку, куда положить выбор
+        row = tk.Frame(dialog, bg=BG)
+        row.pack(anchor="w", padx=20, pady=5)
+        tk.Label(row, text=title, width=12, anchor="w", font=("Segoe UI", 11), bg=BG, fg=FG).pack(side="left")
+        return row
+
+    # 2) Размер окна — выпадающий список (readonly: вписать своё нельзя, только выбрать)
+    size_var = tk.StringVar(value=settings["window_size"])
+    size_box = ttk.Combobox(add_row("Размер окна:"), textvariable=size_var, state="readonly", width=16,
+                            values=game_options.size_choices(), font=("Segoe UI", 10))
+    size_box.pack(side="left")
+    tk.Label(dialog, text="Работает, когда полноэкранный режим выключен",
+             font=("Segoe UI", 8), bg=BG, fg=MUTED).pack(anchor="w", padx=20)
+
+    # 3) Язык игры — выпадающий список
+    names = list(game_options.LANGUAGES)                     # ["Русский", "English", "Українська"]
+    code = current.get("lang", game_options.DEFAULT_LANGUAGE)
+    language_name = code                                     # если язык не из нашего списка — покажем его код
+    for name, language_code in game_options.LANGUAGES.items():
+        if language_code == code:
+            language_name = name
+    if language_name not in names:
+        names.append(language_name)
+    language_var = tk.StringVar(value=language_name)
+    ttk.Combobox(add_row("Язык игры:"), textvariable=language_var, state="readonly", width=16,
+                 values=names, font=("Segoe UI", 10)).pack(side="left")
+
+    # 4) Память — ползунок и подпись «6 ГБ»
+    ram_row = add_row("Память:")
+    ram_value_label = tk.Label(ram_row, width=6, font=("Segoe UI", 11, "bold"), bg=BG, fg=FG)
+    ram_hint_label = tk.Label(dialog, text="", font=("Segoe UI", 8), bg=BG, fg="#f0a030")
+
+    def on_ram_change(value):
+        # Ползунок вызывает эту функцию при каждом движении — обновляем подпись
+        ram = int(float(value))
+        ram_value_label.config(text=str(ram) + " ГБ")
+        # Если Windows остаётся меньше 2 ГБ — предупреждаем оранжевым цветом
+        if max_ram - ram < 2:
+            ram_value_label.config(fg="#f0a030")
+            ram_hint_label.config(text="Windows почти не останется памяти — компьютер может тормозить")
+        else:
+            ram_value_label.config(fg=FG)
+            ram_hint_label.config(text="")
+
+    ram_scale = tk.Scale(ram_row, from_=MIN_RAM, to=max_ram, resolution=1, orient="horizontal",
+                         length=150, showvalue=False, command=on_ram_change,
+                         bg=ACCENT, fg=FG, troughcolor=TROUGH, highlightthickness=0,   # bg — цвет «ручки»
+                         activebackground=LIGHT_BLUE, sliderrelief="flat")
+    ram_scale.set(min(settings["ram"], max_ram))   # не больше, чем есть памяти
+    ram_scale.pack(side="left")
+    ram_value_label.pack(side="left", padx=(8, 0))
+    ram_hint_label.pack(anchor="w", padx=20)
+    on_ram_change(ram_scale.get())
+
+    def on_save():
+        # Память и размер окна — в настройки лаунчера, полный экран и язык — в options.txt игры
+        settings["ram"] = int(ram_scale.get())
+        settings["window_size"] = size_var.get()
+        write_settings()
+        changes = {"fullscreen": "true" if fullscreen_var.get() else "false"}
+        language = language_var.get()
+        if language in game_options.LANGUAGES:   # язык не из нашего списка оставляем как был
+            changes["lang"] = game_options.LANGUAGES[language]
+        try:
+            game_options.write_options(GAME_DIR, changes)
+        except OSError as error:
+            messagebox.showerror("Настройки Minecraft", "Не удалось сохранить настройки игры:\n" + str(error),
+                                 parent=dialog)
+            return
+        dialog.destroy()
+        status_label.config(text="Настройки сохранены — применятся при нажатии «Играть»")
+
+    tk.Button(dialog, text="Сохранить", font=("Segoe UI", 11, "bold"), width=12,
+              bg=ACCENT, fg=WHITE, activebackground=LIGHT_BLUE, activeforeground=WHITE,
+              relief="flat", command=on_save).pack(pady=12)
+
+
 # ---------- Основное окно ----------
 
 def on_play():
@@ -447,21 +561,21 @@ def on_play():
         messagebox.showwarning("Пароль", "Введи пароль")
         return
 
-    ram = int(ram_scale.get())             # значение ползунка, например 6
-    save_settings(nickname, ram, password, remember_var.get())
+    save_settings(nickname, password, remember_var.get())
 
     play_button.config(state="disabled")   # защита от двойного нажатия
-    ram_gb = str(ram)                      # 6 -> "6" (для строки -Xmx6G)
+    # Память из «Настроек Minecraft», но не больше, чем есть в компьютере
+    ram_gb = str(min(settings["ram"], max_ram))   # 6 -> "6" (для строки -Xmx6G)
     # daemon=True — фоновая работа закончится вместе с окном
     threading.Thread(target=install_and_run, args=(nickname, password, ram_gb), daemon=True).start()
 
 
 def save_current_fields():
-    # Сохраняем то, что сейчас написано в окне (ник, пароль, память).
+    # Сохраняем то, что сейчас написано в окне (ник и пароль).
     # Пустой или неправильный ник не сохраняем — пусть останется прежний.
     nickname = nick_entry.get().strip()
     if re.fullmatch(NICK_RULE, nickname):
-        save_settings(nickname, int(ram_scale.get()), pass_entry.get(), remember_var.get())
+        save_settings(nickname, pass_entry.get(), remember_var.get())
 
 
 def on_window_close():
@@ -546,7 +660,7 @@ def check_messages():
 
 window = tk.Tk()
 window.title("Aetherium " + LAUNCHER_VERSION)
-window.geometry("420x465")
+window.geometry("420x420")
 window.resizable(False, False)
 window.configure(bg=BG)
 
@@ -587,39 +701,7 @@ tk.Checkbutton(window, text="Запомнить пароль", variable=remember
                font=("Segoe UI", 9), bg=BG, fg=FG, selectcolor=BG,
                activebackground=BG, activeforeground=FG).pack()
 
-# Строка «Память»: ползунок + подпись «6 ГБ»
-max_ram = get_max_ram()
-row = tk.Frame(window, bg=BG)
-row.pack(pady=5)
-tk.Label(row, text="Память:", width=8, anchor="w", font=("Segoe UI", 11), bg=BG, fg=FG).pack(side="left")
-ram_value_label = tk.Label(row, width=6, font=("Segoe UI", 11, "bold"), bg=BG, fg=FG)
-
-
-def on_ram_change(value):
-    # Ползунок вызывает эту функцию при каждом движении — обновляем подпись
-    ram = int(float(value))
-    ram_value_label.config(text=str(ram) + " ГБ")
-    # Если Windows остаётся меньше 2 ГБ — предупреждаем оранжевым цветом
-    if max_ram - ram < 2:
-        ram_value_label.config(fg="#f0a030")
-        ram_hint_label.config(text="Windows почти не останется памяти — компьютер может тормозить")
-    else:
-        ram_value_label.config(fg=FG)
-        ram_hint_label.config(text="")
-
-
-ram_scale = tk.Scale(row, from_=MIN_RAM, to=max_ram, resolution=1, orient="horizontal",
-                     length=170, showvalue=False, command=on_ram_change,
-                     bg=ACCENT, fg=FG, troughcolor=TROUGH, highlightthickness=0,   # bg — цвет «ручки» ползунка
-                     activebackground=LIGHT_BLUE, sliderrelief="flat")
-# Сохранённое значение не может быть больше, чем есть памяти
-ram_scale.set(min(settings["ram"], max_ram))
-ram_scale.pack(side="left")
-ram_value_label.pack(side="left", padx=(8, 0))
-# Подсказка под ползунком (пустая, пока память не выставлена почти на максимум)
-ram_hint_label = tk.Label(window, text="", font=("Segoe UI", 8), bg=BG, fg="#f0a030")
-ram_hint_label.pack()
-on_ram_change(ram_scale.get())
+max_ram = get_max_ram()   # сколько памяти в компьютере (для ползунка в «Настройках Minecraft»)
 
 # Статус сервера: строка «● Сервер онлайн · ...» и ники игроков под ней
 server_label = tk.Label(window, text="● Проверяю сервер...", font=("Segoe UI", 10), bg=BG, fg=MUTED)
@@ -659,6 +741,7 @@ def open_game_folder():
 
 settings_menu = tk.Menu(window, tearoff=0, font=("Segoe UI", 10), bg=TROUGH, fg=FG,
                         activebackground=ACCENT, activeforeground=WHITE)   # tearoff=0 — без лишней пунктирной строки
+settings_menu.add_command(label="Настройки Minecraft", command=open_game_settings)
 settings_menu.add_command(label="Моды", command=open_mods)
 settings_menu.add_command(label="Проверить моды", command=check_mods)
 settings_menu.add_command(label="Расположение папки", command=open_game_folder)
@@ -684,6 +767,10 @@ style = ttk.Style()
 style.theme_use("clam")   # тема, у которой можно менять цвета полоски
 style.configure("Horizontal.TProgressbar", background=LIGHT_BLUE, troughcolor=TROUGH,
                 bordercolor=BG, lightcolor=LIGHT_BLUE, darkcolor=LIGHT_BLUE)
+# Выпадающие списки (окно «Настройки Minecraft») — светло-серые, как поля ввода
+style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, arrowcolor=BG)
+style.map("TCombobox", fieldbackground=[("readonly", FIELD)], selectbackground=[("readonly", FIELD)],
+          selectforeground=[("readonly", "black")])
 progress_bar = ttk.Progressbar(window, length=360, mode="determinate")
 progress_bar.pack()
 status_label = tk.Label(window, text="Готов к запуску", font=("Segoe UI", 9), bg=BG, fg=MUTED)

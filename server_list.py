@@ -125,10 +125,15 @@ def add_server(game_dir, server):
     item_type, servers = root.get("servers", (LIST, (COMPOUND, [])))[1]
     # servers — список «папок»; в каждой: "name" -> (STRING, "..."), "ip" -> (STRING, "...") и т.д.
 
-    # 1) Наш сервер уже есть с таким адресом? Тогда ничего не трогаем.
+    # 1) Наш сервер уже есть с таким адресом? Тогда проверяем только название:
+    #    если оно другое (например, в сборке переименовали сервер) — меняем, остальное не трогаем.
     for entry in servers:
         if entry.get("ip", (STRING, ""))[1] == address:
-            return False
+            if entry.get("name", (STRING, ""))[1] == name:
+                return False                       # всё уже как надо
+            entry["name"] = (STRING, name)
+            save(path, root)
+            return True
 
     # 2) Есть сервер с нашим названием, но со старым адресом — меняем адрес
     #    (так у всех обновится адрес, если он поменяется в сборке)
