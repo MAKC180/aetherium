@@ -27,15 +27,15 @@ import server_list   # добавляем наш сервер в список «
 import game_options  # настройки самой игры: полный экран, размер окна, язык
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.0"
+LAUNCHER_VERSION = "1.1"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
 if installer.install_if_needed(LAUNCHER_VERSION):
     sys.exit(0)
 
-GAME_DIR = installer.get_game_dir()   # %APPDATA%\.aetherium (старую .flauncher переименует сама)
-SETTINGS_FILE = os.path.join(GAME_DIR, installer.SETTINGS_NAME)
+GAME_DIR = os.path.join(os.environ["APPDATA"], ".aetherium")   # папка игры
+SETTINGS_FILE = os.path.join(GAME_DIR, "aetherium_settings.json")
 MIN_RAM = 2           # меньше 2 ГБ сборка точно не запустится
 NICK_RULE = r"[A-Za-z0-9_]{3,16}"   # ник: 3–16 символов, латиница, цифры и _ (так требует Minecraft)
 

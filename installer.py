@@ -1,11 +1,9 @@
-# installer.py — «установка» лаунчера и переезд со старого имени Flauncher на Aetherium.
+# installer.py — «установка» лаунчера.
 #
-# 1) Лаунчер живёт в постоянной папке %LOCALAPPDATA%\Aetherium\Aetherium.exe,
-#    а на рабочем столе и в меню «Пуск» лежат ярлыки «Aetherium».
-#    Если запустить скачанный файл (например, из «Загрузок»), он копирует себя туда,
-#    делает ярлыки и открывает уже установленную копию.
-# 2) Папка игры раньше называлась %APPDATA%\.flauncher — переименовываем её в .aetherium.
-#    ВРЕМЕННАЯ ПРОВЕРКА: её можно удалить, когда все друзья хоть раз запустят новую версию.
+# Лаунчер живёт в постоянной папке %LOCALAPPDATA%\Aetherium\Aetherium.exe,
+# а на рабочем столе и в меню «Пуск» лежат ярлыки «Aetherium».
+# Если запустить скачанный файл (например, из «Загрузок»), он копирует себя туда,
+# делает ярлыки и открывает уже установленную копию.
 
 import os
 import sys
@@ -18,35 +16,6 @@ INSTALL_DIR = os.path.join(os.environ["LOCALAPPDATA"], APP_NAME)   # куда с
 INSTALLED_EXE = os.path.join(INSTALL_DIR, APP_NAME + ".exe")
 VERSION_FILE = os.path.join(INSTALL_DIR, "version.txt")             # какая версия там стоит
 
-OLD_GAME_DIR = os.path.join(os.environ["APPDATA"], ".flauncher")    # старое имя папки игры
-NEW_GAME_DIR = os.path.join(os.environ["APPDATA"], ".aetherium")
-OLD_SETTINGS_NAME = "flauncher_settings.json"
-SETTINGS_NAME = "aetherium_settings.json"
-
-
-# ---------- Папка игры ----------
-
-def get_game_dir():
-    # Возвращает папку игры. Если осталась старая .flauncher — переименовывает её.
-    # Переименование мгновенное: ничего не копируется и не скачивается заново.
-    game_dir = NEW_GAME_DIR
-    if os.path.isdir(OLD_GAME_DIR) and not os.path.exists(NEW_GAME_DIR):
-        try:
-            os.rename(OLD_GAME_DIR, NEW_GAME_DIR)
-        except OSError:
-            # Не вышло (например, игра ещё запущена) — работаем со старой папкой,
-            # попробуем переименовать при следующем запуске
-            game_dir = OLD_GAME_DIR
-
-    # Файл настроек тоже переименовываем
-    old_settings = os.path.join(game_dir, OLD_SETTINGS_NAME)
-    new_settings = os.path.join(game_dir, SETTINGS_NAME)
-    if os.path.exists(old_settings) and not os.path.exists(new_settings):
-        try:
-            os.rename(old_settings, new_settings)
-        except OSError:
-            pass
-    return game_dir
 
 
 # ---------- Установка лаунчера ----------

@@ -8,9 +8,7 @@ import requests
 import accounts   # запрос к GitHub с ключом (больше лимит запросов)
 
 REPO = "MAKC180/aetherium"   # репозиторий лаунчера, в Releases лежат готовые .exe
-# Как называется файл лаунчера в релизе. Раньше лаунчер звался Flauncher —
-# в релизе лежат оба файла (одинаковые), чтобы старые версии тоже нашли обновление.
-EXE_NAMES = ["Aetherium.exe", "Flauncher.exe"]
+EXE_NAME = "Aetherium.exe"   # как называется файл лаунчера в релизе
 
 
 def is_exe():
@@ -58,9 +56,9 @@ def check_for_update(current_version):
     if version_tuple(latest_version) <= version_tuple(current_version):
         return None   # у нас уже последняя версия
 
-    # В релизе ищем файл Aetherium.exe (или старый Flauncher.exe)
+    # В релизе ищем файл Aetherium.exe
     for asset in release["assets"]:
-        if asset["name"] in EXE_NAMES:
+        if asset["name"] == EXE_NAME:
             return latest_version, asset["browser_download_url"]
     return None
 
