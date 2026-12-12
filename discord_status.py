@@ -10,14 +10,14 @@ from pypresence import Presence   # готовая библиотека для �
 CLIENT_ID = "1576472854952673381"
 
 
-def show_playing():
+def show_playing(pack_name="TerraSouth Arkaim"):
     # Включаем статус. Возвращаем «подключение» — его нужно потом передать в hide().
     try:
         # Библиотеке нужен свой «цикл событий» (asyncio), потому что мы работаем не в главном потоке
         connection = Presence(CLIENT_ID, loop=asyncio.new_event_loop())
         connection.connect()
         connection.update(
-            details="TerraSouth Arkaim",        # первая строчка под названием
+            details=pack_name,                  # первая строчка под названием: какая сборка
             state="Minecraft 1.21.1",           # вторая строчка
             large_image="logo",                 # картинка, загруженная в Discord под именем logo
             large_text="Aetherium",             # подсказка при наведении на картинку

@@ -27,7 +27,7 @@ import server_list   # добавляем наш сервер в список «
 import game_options  # настройки самой игры: полный экран, размер окна, язык
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.1"
+LAUNCHER_VERSION = "1.2"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -51,6 +51,17 @@ FIELD = "#e3e9f2"       # поля ввода — светло-серые, не 
 PLAY = "#f08c2a"        # оранжевая кнопка «Играть»
 PLAY_HOVER = "#f6a24e"    # чуть светлее — когда на кнопку навели мышь
 PLAY_PRESSED = "#d9771a"  # чуть темнее — в момент нажатия
+BETA = "#2f9e6e"          # зелёная кнопка бета-сборки StrongMine
+BETA_HOVER = "#41b884"
+BETA_PRESSED = "#24805a"
+
+# Сборки, в которые можно играть.
+#   folder   — где сборка лежит в репозитории aetherium-pack ("" — в корне);
+#   game_dir — папка игры этой сборки: моды, миры, настройки игры. У StrongMine она своя
+#              (%APPDATA%\.aetherium\strongmine), чтобы её моды и миры не смешивались с основной.
+#              Minecraft, Java и NeoForge у сборок общие — второй раз их не качаем.
+MAIN_PACK = {"name": "TerraSouth Arkaim", "folder": "", "subdir": ""}
+STRONGMINE_PACK = {"name": "StrongMine", "folder": "strongmine/", "subdir": "strongmine"}
 
 # «Почтовый ящик»: фоновая работа кладёт сюда сообщения, окно их забирает.
 # Так нужно, потому что менять окно tkinter можно только из главного потока.
@@ -100,6 +111,7 @@ def load_settings():
     settings.setdefault("remember", True)
     settings.setdefault("window_size", "Автоматически")   # размер окна игры (окно «Настройки Minecraft»)
     settings.setdefault("disabled_mods", [])   # названия выключенных модов (окно «Моды»)
+    settings.setdefault("beta", False)         # бета-режим: видна кнопка сборки StrongMine
     return settings
 
 
@@ -195,9 +207,15 @@ def install_minecraft(mc_version, callback):
         mll.install.install_minecraft_version(mc_version, GAME_DIR, callback=callback)
 
 
-def install_and_run(nickname, password, ram_gb):
+def pack_game_dir(pack):
+    # Папка игры сборки: у основной — сама .aetherium, у StrongMine — .aetherium\strongmine
+    return os.path.join(GAME_DIR, pack["subdir"]) if pack["subdir"] else GAME_DIR
+
+
+def install_and_run(nickname, password, ram_gb, pack):
     callback = make_callback()
     status = callback["setStatus"]
+    game_dir = pack_game_dir(pack)   # моды, миры и настройки игры этой сборки
 
     try:
         # Сначала проверяем ник и пароль — до долгих скачиваний
@@ -210,8 +228,8 @@ def install_and_run(nickname, password, ram_gb):
         nickname = player["nick"]
         messages.put(("nick", nickname))   # окно запишет этот ник в поле и в настройки
 
-        status("Проверяю моды...")
-        modpack = pack_sync.get_modpack()
+        status("Проверяю моды " + pack["name"] + "...")
+        modpack = pack_sync.get_modpack(pack["folder"])
         mc_version = modpack["minecraft"]
         neoforge_version = modpack["neoforge"]
 
@@ -232,19 +250,20 @@ def install_and_run(nickname, password, ram_gb):
 
         # Моды, выключенные в окне «Моды», не скачиваем (а если уже скачаны — удаляем)
         disabled_files = pack_sync.get_disabled_files(modpack, settings["disabled_mods"])
-        pack_sync.sync_pack(GAME_DIR, modpack, callback, disabled_files)
+        pack_sync.sync_pack(game_dir, modpack, callback, disabled_files)
 
         # Наш сервер — в список «Сетевая игра» (если его там ещё нет).
         # Если что-то не получилось — не страшно, игра всё равно запустится.
         if modpack.get("server"):
             try:
-                server_list.add_server(GAME_DIR, modpack["server"])
+                server_list.add_server(game_dir, modpack["server"])
             except Exception:
                 pass
 
         # Новым игрокам — русский язык в игре (если язык ещё не выбран)
         try:
-            game_options.set_default_language(GAME_DIR)
+            os.makedirs(game_dir, exist_ok=True)
+            game_options.set_default_language(game_dir)
         except OSError:
             pass
 
@@ -261,14 +280,15 @@ def install_and_run(nickname, password, ram_gb):
             "customResolution": True,          # открыть окно игры нужного размера
             "resolutionWidth": str(width),
             "resolutionHeight": str(height),
+            "gameDirectory": game_dir,         # где моды, миры и настройки этой сборки
         }
         command = mll.command.get_minecraft_command(version_id, GAME_DIR, options)
 
         status("Запускаю игру...")
         messages.put(("hide",))   # прячем окно, пока идёт игра
         # CREATE_NO_WINDOW — чтобы не выскакивало чёрное окно консоли Java
-        discord = discord_status.show_playing()   # «Играет в Aetherium» в Discord
-        subprocess.run(command, cwd=GAME_DIR, creationflags=subprocess.CREATE_NO_WINDOW)
+        discord = discord_status.show_playing(pack["name"])   # «Играет в Aetherium» в Discord
+        subprocess.run(command, cwd=game_dir, creationflags=subprocess.CREATE_NO_WINDOW)
         discord_status.hide(discord)               # игра закрыта — убираем статус
         messages.put(("show",))   # игра закрыта — показываем окно снова
         status("Игра закрыта")
@@ -311,7 +331,7 @@ def check_mods():
     if str(play_button["state"]) == "disabled":
         messagebox.showinfo("Проверить моды", "Подожди: лаунчер сейчас занят")
         return
-    play_button.config(state="disabled")
+    set_busy(True)
     threading.Thread(target=check_mods_in_background, daemon=True).start()
 
 
@@ -535,6 +555,10 @@ def open_game_settings():
             changes["lang"] = game_options.LANGUAGES[language]
         try:
             game_options.write_options(GAME_DIR, changes)
+            # У StrongMine свои настройки игры — меняем и их, если эту сборку уже запускали
+            strongmine_dir = pack_game_dir(STRONGMINE_PACK)
+            if os.path.exists(os.path.join(strongmine_dir, "options.txt")):
+                game_options.write_options(strongmine_dir, changes)
         except OSError as error:
             messagebox.showerror("Настройки Minecraft", "Не удалось сохранить настройки игры:\n" + str(error),
                                  parent=dialog)
@@ -549,8 +573,15 @@ def open_game_settings():
 
 # ---------- Основное окно ----------
 
-def on_play():
-    # Вызывается при нажатии кнопки «Играть»
+def set_busy(busy):
+    # Пока идёт игра или проверка — обе кнопки «Играть» выключены (защита от двойного нажатия)
+    state = "disabled" if busy else "normal"
+    play_button.config(state=state)
+    beta_button.config(state=state)
+
+
+def on_play(pack=MAIN_PACK):
+    # Вызывается при нажатии кнопки «Играть» (pack — какую сборку запускать)
     nickname = nick_entry.get().strip()
     if not re.fullmatch(NICK_RULE, nickname):
         messagebox.showwarning("Ник", "Ник должен быть 3–16 символов:\nлатинские буквы, цифры и _")
@@ -563,11 +594,11 @@ def on_play():
 
     save_settings(nickname, password, remember_var.get())
 
-    play_button.config(state="disabled")   # защита от двойного нажатия
+    set_busy(True)   # защита от двойного нажатия
     # Память из «Настроек Minecraft», но не больше, чем есть в компьютере
     ram_gb = str(min(settings["ram"], max_ram))   # 6 -> "6" (для строки -Xmx6G)
     # daemon=True — фоновая работа закончится вместе с окном
-    threading.Thread(target=install_and_run, args=(nickname, password, ram_gb), daemon=True).start()
+    threading.Thread(target=install_and_run, args=(nickname, password, ram_gb, pack), daemon=True).start()
 
 
 def save_current_fields():
@@ -626,7 +657,7 @@ def check_messages():
             status_label.config(text="Ошибка")
             messagebox.showerror("Ошибка", message[1])
         elif kind == "done":
-            play_button.config(state="normal")
+            set_busy(False)
             progress_bar["value"] = 0
         elif kind == "restart":
             window.destroy()   # закрываем старую версию лаунчера
@@ -730,6 +761,31 @@ def on_play_leave(event):
 play_button.bind("<Enter>", on_play_hover)
 play_button.bind("<Leave>", on_play_leave)
 
+# Кнопка бета-сборки StrongMine — под основной. Видна только в бета-режиме (шестерёнка -> «Бета-режим»).
+beta_button = tk.Button(window, text="Играть StrongMine (бета)", font=("Segoe UI", 12, "bold"), padx=16,
+                        bg=BETA, fg=WHITE, activebackground=BETA_PRESSED, activeforeground=WHITE, relief="flat",
+                        command=lambda: on_play(STRONGMINE_PACK))
+beta_button.bind("<Enter>", lambda event: beta_button.config(bg=BETA_HOVER)
+                 if str(beta_button["state"]) == "normal" else None)
+beta_button.bind("<Leave>", lambda event: beta_button.config(bg=BETA))
+
+
+def show_beta_button():
+    # Бета-режим включён — кнопка StrongMine под основной и окно чуть выше; выключен — прячем
+    if settings["beta"]:
+        beta_button.pack(after=play_button, pady=(0, 12))
+        window.geometry("420x470")
+    else:
+        beta_button.pack_forget()
+        window.geometry("420x420")
+
+
+def toggle_beta():
+    # Галочка «Бета-режим» в меню-шестерёнке
+    settings["beta"] = beta_var.get()
+    write_settings()
+    show_beta_button()
+
 
 # Кнопка «Настройки» (шестерёнка) в правом верхнем углу.
 # При нажатии раскрывается меню: «Моды», «Проверить моды», «Расположение папки», «Зарегистрироваться».
@@ -745,6 +801,9 @@ settings_menu.add_command(label="Настройки Minecraft", command=open_gam
 settings_menu.add_command(label="Моды", command=open_mods)
 settings_menu.add_command(label="Проверить моды", command=check_mods)
 settings_menu.add_command(label="Расположение папки", command=open_game_folder)
+# Бета-режим: галочка в меню. Включаешь — под «Играть» появляется кнопка сборки StrongMine
+beta_var = tk.BooleanVar(value=settings["beta"])
+settings_menu.add_checkbutton(label="Бета-режим (StrongMine)", variable=beta_var, command=toggle_beta)
 settings_menu.add_separator()   # тонкая черта — отделяет аккаунт от настроек игры
 settings_menu.add_command(label="Зарегистрироваться", command=open_register)
 
@@ -776,8 +835,9 @@ progress_bar.pack()
 status_label = tk.Label(window, text="Готов к запуску", font=("Segoe UI", 9), bg=BG, fg=MUTED)
 status_label.pack(pady=5)
 
-# Пока проверяем обновления лаунчера — кнопка выключена
-play_button.config(state="disabled")
+show_beta_button()   # в бета-режиме сразу видна кнопка StrongMine
+# Пока проверяем обновления лаунчера — кнопки выключены
+set_busy(True)
 threading.Thread(target=check_launcher_update, daemon=True).start()
 # Отдельно, чтобы не задерживать проверку обновлений — убираем старый .exe (с окончанием .old)
 threading.Thread(target=updater.cleanup_old, daemon=True).start()

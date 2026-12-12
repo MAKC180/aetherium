@@ -32,7 +32,9 @@ def get_latest_commit():
     return response.text.strip()
 
 
-def get_modpack():
+def get_modpack(folder=""):
+    # folder — где в репозитории лежит сборка: "" — основная (TerraSouth Arkaim),
+    # "strongmine/" — бета-сборка StrongMine (своя папка со своим modpack.json и модами).
     # 1) Узнаём номер свежего снимка.
     #    Если GitHub не ответил (например, лимит запросов) — берём ветку main напрямую.
     #    Она может отставать на несколько минут после обновления сборки, но игра запустится.
@@ -42,7 +44,7 @@ def get_modpack():
         commit = "main"
     # 2) Все файлы берём именно из этого снимка — они никогда не меняются,
     #    поэтому старые копии из кэша GitHub нам не помешают
-    base_url = "https://raw.githubusercontent.com/" + REPO + "/" + commit + "/"
+    base_url = "https://raw.githubusercontent.com/" + REPO + "/" + commit + "/" + folder
     response = requests.get(base_url + "modpack.json", timeout=30)
     response.raise_for_status()   # если GitHub ответил ошибкой — остановиться
     modpack = response.json()
