@@ -27,7 +27,7 @@ import server_list   # добавляем наш сервер в список «
 import game_options  # настройки самой игры: полный экран, размер окна, язык
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.2"
+LAUNCHER_VERSION = "1.3"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -54,14 +54,21 @@ PLAY_PRESSED = "#d9771a"  # чуть темнее — в момент нажат
 BETA = "#2f9e6e"          # зелёная кнопка бета-сборки StrongMine
 BETA_HOVER = "#41b884"
 BETA_PRESSED = "#24805a"
+EPIC = "#7b5cd6"          # фиолетовая кнопка EPIC MINI GAMES
+EPIC_HOVER = "#9479e3"
+EPIC_PRESSED = "#6446bd"
 
 # Сборки, в которые можно играть.
-#   folder   — где сборка лежит в репозитории aetherium-pack ("" — в корне);
-#   game_dir — папка игры этой сборки: моды, миры, настройки игры. У StrongMine она своя
-#              (%APPDATA%\.aetherium\strongmine), чтобы её моды и миры не смешивались с основной.
-#              Minecraft, Java и NeoForge у сборок общие — второй раз их не качаем.
-MAIN_PACK = {"name": "TerraSouth Arkaim", "folder": "", "subdir": ""}
-STRONGMINE_PACK = {"name": "StrongMine", "folder": "strongmine/", "subdir": "strongmine"}
+#   repo     — репозиторий на GitHub, где лежит сборка;
+#   folder   — где сборка лежит внутри репозитория ("" — в корне);
+#   subdir   — папка игры этой сборки внутри .aetherium: моды, миры, настройки игры.
+#              У StrongMine и EPIC MINI GAMES она своя, чтобы их моды и миры не смешивались
+#              с основной. Minecraft, Java и NeoForge у сборок общие — второй раз их не качаем.
+MAIN_PACK = {"name": "TerraSouth Arkaim", "repo": "MAKC180/aetherium-pack", "folder": "", "subdir": ""}
+STRONGMINE_PACK = {"name": "StrongMine", "repo": "MAKC180/aetherium-pack", "folder": "strongmine/",
+                   "subdir": "strongmine"}
+# EPIC MINI GAMES обновляет друг своей программой «EPIC обновление модов» — поэтому отдельный репозиторий
+EPIC_PACK = {"name": "EPIC MINI GAMES", "repo": "MAKC180/aetherium-epic", "folder": "", "subdir": "epic"}
 
 # «Почтовый ящик»: фоновая работа кладёт сюда сообщения, окно их забирает.
 # Так нужно, потому что менять окно tkinter можно только из главного потока.
@@ -229,7 +236,7 @@ def install_and_run(nickname, password, ram_gb, pack):
         messages.put(("nick", nickname))   # окно запишет этот ник в поле и в настройки
 
         status("Проверяю моды " + pack["name"] + "...")
-        modpack = pack_sync.get_modpack(pack["folder"])
+        modpack = pack_sync.get_modpack(pack["folder"], pack["repo"])
         mc_version = modpack["minecraft"]
         neoforge_version = modpack["neoforge"]
 
@@ -555,10 +562,11 @@ def open_game_settings():
             changes["lang"] = game_options.LANGUAGES[language]
         try:
             game_options.write_options(GAME_DIR, changes)
-            # У StrongMine свои настройки игры — меняем и их, если эту сборку уже запускали
-            strongmine_dir = pack_game_dir(STRONGMINE_PACK)
-            if os.path.exists(os.path.join(strongmine_dir, "options.txt")):
-                game_options.write_options(strongmine_dir, changes)
+            # У StrongMine и EPIC MINI GAMES свои настройки игры — меняем и их, если эти сборки уже запускали
+            for pack in [STRONGMINE_PACK, EPIC_PACK]:
+                pack_dir = pack_game_dir(pack)
+                if os.path.exists(os.path.join(pack_dir, "options.txt")):
+                    game_options.write_options(pack_dir, changes)
         except OSError as error:
             messagebox.showerror("Настройки Minecraft", "Не удалось сохранить настройки игры:\n" + str(error),
                                  parent=dialog)
@@ -574,9 +582,10 @@ def open_game_settings():
 # ---------- Основное окно ----------
 
 def set_busy(busy):
-    # Пока идёт игра или проверка — обе кнопки «Играть» выключены (защита от двойного нажатия)
+    # Пока идёт игра или проверка — все кнопки «Играть» выключены (защита от двойного нажатия)
     state = "disabled" if busy else "normal"
     play_button.config(state=state)
+    epic_button.config(state=state)
     beta_button.config(state=state)
 
 
@@ -691,7 +700,7 @@ def check_messages():
 
 window = tk.Tk()
 window.title("Aetherium " + LAUNCHER_VERSION)
-window.geometry("420x420")
+window.geometry("420x470")
 window.resizable(False, False)
 window.configure(bg=BG)
 
@@ -761,7 +770,16 @@ def on_play_leave(event):
 play_button.bind("<Enter>", on_play_hover)
 play_button.bind("<Leave>", on_play_leave)
 
-# Кнопка бета-сборки StrongMine — под основной. Видна только в бета-режиме (шестерёнка -> «Бета-режим»).
+# Кнопка EPIC MINI GAMES — сразу под основной, видна всем
+epic_button = tk.Button(window, text="Играть EPIC MINI GAMES", font=("Segoe UI", 12, "bold"), padx=16,
+                        bg=EPIC, fg=WHITE, activebackground=EPIC_PRESSED, activeforeground=WHITE, relief="flat",
+                        command=lambda: on_play(EPIC_PACK))
+epic_button.pack(pady=(0, 12))
+epic_button.bind("<Enter>", lambda event: epic_button.config(bg=EPIC_HOVER)
+                 if str(epic_button["state"]) == "normal" else None)
+epic_button.bind("<Leave>", lambda event: epic_button.config(bg=EPIC))
+
+# Кнопка бета-сборки StrongMine — под EPIC. Видна только в бета-режиме (шестерёнка -> «Бета-режим»).
 beta_button = tk.Button(window, text="Играть StrongMine (бета)", font=("Segoe UI", 12, "bold"), padx=16,
                         bg=BETA, fg=WHITE, activebackground=BETA_PRESSED, activeforeground=WHITE, relief="flat",
                         command=lambda: on_play(STRONGMINE_PACK))
@@ -771,13 +789,13 @@ beta_button.bind("<Leave>", lambda event: beta_button.config(bg=BETA))
 
 
 def show_beta_button():
-    # Бета-режим включён — кнопка StrongMine под основной и окно чуть выше; выключен — прячем
+    # Бета-режим включён — кнопка StrongMine под EPIC и окно чуть выше; выключен — прячем
     if settings["beta"]:
-        beta_button.pack(after=play_button, pady=(0, 12))
-        window.geometry("420x470")
+        beta_button.pack(after=epic_button, pady=(0, 12))
+        window.geometry("420x520")
     else:
         beta_button.pack_forget()
-        window.geometry("420x420")
+        window.geometry("420x470")
 
 
 def toggle_beta():

@@ -23,29 +23,34 @@ def sha1_of_file(path):
     return h.hexdigest()
 
 
-def get_latest_commit():
+def get_latest_commit(repo=REPO):
     # Спрашиваем у GitHub номер самого свежего «снимка» (commit) ветки main.
     # Этот ответ GitHub не кэширует надолго, поэтому номер всегда свежий.
-    url = "https://api.github.com/repos/" + REPO + "/commits/main"
+    url = "https://api.github.com/repos/" + repo + "/commits/main"
     response = accounts.api_get(url, {"Accept": "application/vnd.github.sha"}, 30)
     response.raise_for_status()
     return response.text.strip()
 
 
-def get_modpack(folder=""):
+def get_modpack(folder="", repo=REPO):
     # folder — где в репозитории лежит сборка: "" — основная (TerraSouth Arkaim),
     # "strongmine/" — бета-сборка StrongMine (своя папка со своим modpack.json и модами).
+    # repo — в каком репозитории: у EPIC MINI GAMES свой (MAKC180/aetherium-epic),
+    # его обновляет друг своей программой.
     # 1) Узнаём номер свежего снимка.
     #    Если GitHub не ответил (например, лимит запросов) — берём ветку main напрямую.
     #    Она может отставать на несколько минут после обновления сборки, но игра запустится.
     try:
-        commit = get_latest_commit()
+        commit = get_latest_commit(repo)
     except requests.RequestException:
         commit = "main"
     # 2) Все файлы берём именно из этого снимка — они никогда не меняются,
     #    поэтому старые копии из кэша GitHub нам не помешают
-    base_url = "https://raw.githubusercontent.com/" + REPO + "/" + commit + "/" + folder
+    base_url = "https://raw.githubusercontent.com/" + repo + "/" + commit + "/" + folder
     response = requests.get(base_url + "modpack.json", timeout=30)
+    if response.status_code == 404:
+        # Сборку ещё ни разу не выкладывали (так будет у EPIC MINI GAMES до первого обновления)
+        raise RuntimeError("Эту сборку ещё не выложили на GitHub.\nПопробуй позже.")
     response.raise_for_status()   # если GitHub ответил ошибкой — остановиться
     modpack = response.json()
     modpack["base_url"] = base_url   # запоминаем, откуда качать файлы
