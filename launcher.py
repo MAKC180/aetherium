@@ -25,9 +25,11 @@ import installer     # установка в постоянную папку, я
 import discord_status  # статус «Играет в Aetherium» в Discord
 import server_list   # добавляем наш сервер в список «Сетевая игра»
 import game_options  # настройки самой игры: полный экран, размер окна, язык
+import own_mods      # «Мои моды» игрока и список запрещённых модов
+import xray_check    # прячем X-ray текстурпаки
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.3.1"
+LAUNCHER_VERSION = "1.4"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -69,6 +71,15 @@ STRONGMINE_PACK = {"name": "StrongMine", "repo": "MAKC180/aetherium-pack", "fold
                    "subdir": "strongmine"}
 # EPIC MINI GAMES обновляет друг своей программой «EPIC обновление модов» — поэтому отдельный репозиторий
 EPIC_PACK = {"name": "EPIC MINI GAMES", "repo": "MAKC180/aetherium-epic", "folder": "", "subdir": "epic"}
+PACKS = [MAIN_PACK, EPIC_PACK, STRONGMINE_PACK]   # все сборки — для окна «Настройки Minecraft»
+
+# «Мои моды»: сюда игрок кладёт свои моды, лаунчер добавляет их в любую сборку
+MY_MODS_DIR = os.path.join(GAME_DIR, "my_mods")
+
+
+def pack_key(pack):
+    # Короткое имя сборки для файла настроек: "main", "epic", "strongmine"
+    return pack["subdir"] or "main"
 
 # «Почтовый ящик»: фоновая работа кладёт сюда сообщения, окно их забирает.
 # Так нужно, потому что менять окно tkinter можно только из главного потока.
@@ -117,9 +128,24 @@ def load_settings():
     settings.setdefault("password", "")
     settings.setdefault("remember", True)
     settings.setdefault("window_size", "Автоматически")   # размер окна игры (окно «Настройки Minecraft»)
-    settings.setdefault("disabled_mods", [])   # названия выключенных модов (окно «Моды»)
+    settings.setdefault("disabled_mods", [])   # старое общее место выключенных модов (до версии 1.4)
     settings.setdefault("beta", False)         # бета-режим: видна кнопка сборки StrongMine
+    # У каждой сборки свои настройки: память, размер окна, выключенные моды.
+    # Раньше они были общими — те значения становятся стартовыми для всех сборок.
+    packs = settings.setdefault("packs", {})
+    for pack in PACKS:
+        own = packs.setdefault(pack_key(pack), {})
+        own.setdefault("ram", ram)
+        own.setdefault("window_size", settings["window_size"])
+        # выключенные необязательные моды сборки (по названию из списка сборки)
+        own.setdefault("disabled_mods", settings["disabled_mods"] if pack is MAIN_PACK else [])
+        own.setdefault("disabled_own", [])   # выключенные «Мои моды» (по имени файла)
     return settings
+
+
+def pack_settings(pack):
+    # Настройки одной сборки: {"ram": 6, "window_size": ..., "disabled_mods": [...], "disabled_own": [...]}
+    return settings["packs"][pack_key(pack)]
 
 
 def write_settings():
@@ -219,6 +245,36 @@ def pack_game_dir(pack):
     return os.path.join(GAME_DIR, pack["subdir"]) if pack["subdir"] else GAME_DIR
 
 
+def sync_mods(pack, modpack, callback):
+    # Приводим папку mods сборки в порядок: моды сборки + включённые «Мои моды» игрока.
+    # Возвращаем (сколько скачали, сколько удалили, список пропущенных «Моих модов»).
+    game_dir = pack_game_dir(pack)
+    own_settings = pack_settings(pack)
+    # Моды сборки, выключенные в «Настройках Minecraft», не скачиваем (а если уже скачаны — удаляем)
+    disabled_files = pack_sync.get_disabled_files(modpack, own_settings["disabled_mods"])
+    # «Мои моды», включённые для этой сборки
+    enabled_own = [name for name in own_mods.list_own_mods(MY_MODS_DIR)
+                   if name not in own_settings["disabled_own"]]
+    # keep — «Мои моды» в папке mods не удаляем как «лишние»
+    downloaded, removed = pack_sync.sync_pack(game_dir, modpack, callback, disabled_files, keep=enabled_own)
+    pack_paths = [file["path"] for file in modpack["files"] if file["path"] not in disabled_files]
+    # Копируем «Мои моды»; запрещённые и те, что уже есть в сборке, пропускаем
+    banned = own_mods.get_banned()
+    skipped = own_mods.install_own_mods(game_dir, MY_MODS_DIR, enabled_own, pack_paths, banned)
+    # X-ray текстурпаки молча прячем (игроку ничего не сообщаем)
+    try:
+        xray_check.hide_xray_packs(game_dir, banned)
+    except OSError:
+        pass   # пак занят (например, игра ещё открыта) — проверим в следующий раз
+    return downloaded, removed, skipped
+
+
+def skipped_text(skipped):
+    # Текст для игрока про пропущенные «Мои моды»
+    return ("Эти твои моды не поставлены:\n\n" + "\n".join(skipped) +
+            "\n\nВыключи их в «Настройках Minecraft» или убери из папки «Мои моды».")
+
+
 def install_and_run(nickname, password, ram_gb, pack):
     callback = make_callback()
     status = callback["setStatus"]
@@ -255,9 +311,10 @@ def install_and_run(nickname, password, ram_gb, pack):
             neoforge.install(mc_version, GAME_DIR, loader_version=neoforge_version,
                              callback=callback, java=java_path)
 
-        # Моды, выключенные в окне «Моды», не скачиваем (а если уже скачаны — удаляем)
-        disabled_files = pack_sync.get_disabled_files(modpack, settings["disabled_mods"])
-        pack_sync.sync_pack(game_dir, modpack, callback, disabled_files)
+        # Моды сборки и «Мои моды». Пропущенные свои моды — показываем игроку
+        downloaded, removed, skipped = sync_mods(pack, modpack, callback)
+        if skipped:
+            messages.put(("warning", skipped_text(skipped)))
 
         # Наш сервер — в список «Сетевая игра» (если его там ещё нет).
         # Если что-то не получилось — не страшно, игра всё равно запустится.
@@ -275,7 +332,7 @@ def install_and_run(nickname, password, ram_gb, pack):
             pass
 
         # Размер окна игры из «Настроек Minecraft» (в полноэкранном режиме игра его не использует)
-        width, height = game_options.window_size(settings["window_size"])
+        width, height = game_options.window_size(pack_settings(pack)["window_size"])
 
         options = {
             "username": nickname,
@@ -314,12 +371,21 @@ def install_and_run(nickname, password, ram_gb, pack):
 def check_mods_in_background():
     # Кнопка «Проверить моды»: то же, что делает «Играть» с модами, но без запуска игры.
     # Скачивает недостающие и изменённые моды, удаляет лишние.
+    # Проверяет основную сборку и те, в которые игрок уже заходил (у них есть папка mods).
     callback = make_callback()
     try:
-        callback["setStatus"]("Проверяю моды...")
-        modpack = pack_sync.get_modpack()
-        disabled_files = pack_sync.get_disabled_files(modpack, settings["disabled_mods"])
-        downloaded, removed = pack_sync.sync_pack(GAME_DIR, modpack, callback, disabled_files)
+        downloaded, removed, skipped = 0, 0, []
+        for pack in PACKS:
+            if pack is not MAIN_PACK and not os.path.isdir(os.path.join(pack_game_dir(pack), "mods")):
+                continue   # в эту сборку ещё не заходили — проверять нечего
+            callback["setStatus"]("Проверяю моды " + pack["name"] + "...")
+            modpack = pack_sync.get_modpack(pack["folder"], pack["repo"])
+            pack_downloaded, pack_removed, pack_skipped = sync_mods(pack, modpack, callback)
+            downloaded += pack_downloaded
+            removed += pack_removed
+            skipped += pack_skipped
+        if skipped:
+            messages.put(("warning", skipped_text(sorted(set(skipped)))))
         if downloaded == 0 and removed == 0:
             callback["setStatus"]("Моды в порядке — ничего менять не нужно")
         else:
@@ -427,59 +493,27 @@ def on_register():
     threading.Thread(target=register_in_background, args=(nickname, password), daemon=True).start()
 
 
-# ---------- Окно «Моды» ----------
-
-def open_mods():
-    # Окно с галочками: какие необязательные моды включены
-    try:
-        modpack = pack_sync.get_modpack()   # список берём из сборки на GitHub
-    except Exception as error:
-        messagebox.showerror("Моды", "Не удалось получить список модов:\n" + str(error))
-        return
-    optional = modpack.get("optional", [])
-    if not optional:
-        messagebox.showinfo("Моды", "В сборке нет модов, которые можно выключить")
-        return
-
-    dialog = tk.Toplevel(window)
-    dialog.title("Моды")
-    dialog.resizable(False, False)
-    dialog.configure(bg=BG)
-    dialog.transient(window)
-    dialog.grab_set()   # пока окно открыто, основное окно не нажимается
-
-    tk.Label(dialog, text="Необязательные моды", font=("Segoe UI", 14, "bold"),
-             bg=BG, fg=FG).pack(pady=(12, 2), padx=20)
-    tk.Label(dialog, text="Сними галочку, чтобы выключить мод.\nНа сервер и других игроков это не влияет.",
-             font=("Segoe UI", 9), bg=BG, fg=MUTED).pack(pady=(0, 8))
-
-    # Для каждого мода — галочка. Галочка стоит, если мода нет в списке выключенных.
-    checks = {}
-    for entry in optional:
-        name = entry["name"]
-        var = tk.BooleanVar(value=name not in settings["disabled_mods"])
-        tk.Checkbutton(dialog, text=name, variable=var, anchor="w",
-                       font=("Segoe UI", 10), bg=BG, fg=FG, selectcolor=BG,
-                       activebackground=BG, activeforeground=FG).pack(fill="x", padx=20)
-        checks[name] = var
-
-    def on_save():
-        # Запоминаем названия модов, у которых галочка снята
-        settings["disabled_mods"] = [name for name, var in checks.items() if not var.get()]
-        write_settings()
-        dialog.destroy()
-        status_label.config(text="Моды сохранены — применятся при нажатии «Играть»")
-
-    tk.Button(dialog, text="Сохранить", font=("Segoe UI", 11, "bold"), width=12,
-              bg=ACCENT, fg=WHITE, activebackground=LIGHT_BLUE, activeforeground=WHITE, relief="flat", command=on_save).pack(pady=12)
-
-
 # ---------- Окно «Настройки Minecraft» ----------
 
-def open_game_settings():
-    # Окно: полноэкранный режим, размер окна игры, язык, память
-    current = game_options.read_options(GAME_DIR)   # что сейчас стоит в самой игре
+def visible_packs():
+    # Сборки в списке «Сборка:». StrongMine — только в бета-режиме.
+    return [pack for pack in PACKS if pack is not STRONGMINE_PACK or settings["beta"]]
 
+
+def make_check(parent, text, checked, enabled=True):
+    # Галочка в цветах лаунчера. Возвращает переменную: var.get() — стоит ли галочка
+    var = tk.BooleanVar(value=checked)
+    tk.Checkbutton(parent, text=text, variable=var, anchor="w", font=("Segoe UI", 10),
+                   bg=BG, fg=FG, selectcolor=BG, activebackground=BG, activeforeground=FG,
+                   disabledforeground=MUTED, state="normal" if enabled else "disabled").pack(fill="x", padx=20)
+    return var
+
+
+def open_game_settings():
+    # Окно настроек. Наверху выбираем сборку, ниже — её настройки:
+    # полный экран, размер окна, язык, память, моды сборки и «Мои моды».
+    # Пока не нажали «Сохранить», выбор хранится в черновиках (drafts) — по одному на сборку,
+    # поэтому можно переключаться между сборками и ничего не потерять.
     dialog = tk.Toplevel(window)
     dialog.title("Настройки Minecraft")
     dialog.resizable(False, False)
@@ -490,85 +524,199 @@ def open_game_settings():
     tk.Label(dialog, text="Настройки Minecraft", font=("Segoe UI", 14, "bold"),
              bg=BG, fg=FG).pack(pady=(12, 10), padx=20)
 
-    # 1) Полноэкранный режим — галочка
-    fullscreen_var = tk.BooleanVar(value=current.get("fullscreen") == "true")
-    tk.Checkbutton(dialog, text="Полноэкранный режим", variable=fullscreen_var,
-                   font=("Segoe UI", 11), bg=BG, fg=FG, selectcolor=BG,
-                   activebackground=BG, activeforeground=FG).pack(anchor="w", padx=20)
+    # Выбор сборки — выпадающий список
+    packs = visible_packs()
+    pack_names = [pack["name"] for pack in packs]
+    row = tk.Frame(dialog, bg=BG)
+    row.pack(anchor="w", padx=20, pady=(0, 8))
+    tk.Label(row, text="Сборка:", width=12, anchor="w", font=("Segoe UI", 11, "bold"), bg=BG, fg=FG).pack(side="left")
+    pack_var = tk.StringVar(value=pack_names[0])
+    pack_box = ttk.Combobox(row, textvariable=pack_var, state="readonly", width=20,
+                            values=pack_names, font=("Segoe UI", 10))
+    pack_box.pack(side="left")
+
+    body = tk.Frame(dialog, bg=BG)   # сюда рисуем настройки выбранной сборки
+    body.pack(fill="x")
+
+    banned = own_mods.get_banned()                    # список запрещённых модов (один раз на окно)
+    own_names = own_mods.list_own_mods(MY_MODS_DIR)   # что лежит в папке «Мои моды»
+    modpacks = {}   # списки модов сборок с GitHub, чтобы не качать их второй раз
+    drafts = {}     # pack_key -> черновик настроек сборки
+    shown = {}      # что сейчас на экране: сборка и переменные галочек и списков
+
+    def make_draft(pack):
+        # Черновик из сохранённых настроек сборки и из её options.txt (полный экран и язык)
+        options = game_options.read_options(pack_game_dir(pack))
+        own_settings = pack_settings(pack)
+        return {"pack": pack,
+                "fullscreen": options.get("fullscreen") == "true",
+                "lang": options.get("lang", game_options.DEFAULT_LANGUAGE),
+                "window_size": own_settings["window_size"],
+                "ram": min(own_settings["ram"], max_ram),
+                "disabled_mods": list(own_settings["disabled_mods"]),
+                "disabled_own": list(own_settings["disabled_own"])}
+
+    def remember_shown():
+        # Переписываем то, что сейчас на экране, в черновик этой сборки
+        if not shown:
+            return
+        draft = drafts[pack_key(shown["pack"])]
+        draft["fullscreen"] = shown["fullscreen"].get()
+        draft["window_size"] = shown["size"].get()
+        language = shown["language"].get()
+        if language in game_options.LANGUAGES:   # язык не из нашего списка оставляем как был
+            draft["lang"] = game_options.LANGUAGES[language]
+        draft["ram"] = int(shown["ram"].get())
+        # Галочки модов: снята — мод в списке выключенных, стоит — убираем из списка
+        for list_name, checks in (("disabled_mods", shown["optional"]), ("disabled_own", shown["own"])):
+            for name, var in checks.items():
+                if var.get() and name in draft[list_name]:
+                    draft[list_name].remove(name)
+                elif not var.get() and name not in draft[list_name]:
+                    draft[list_name].append(name)
 
     def add_row(title):
         # Строчка «Название: [выбор]» — возвращает рамку, куда положить выбор
-        row = tk.Frame(dialog, bg=BG)
+        row = tk.Frame(body, bg=BG)
         row.pack(anchor="w", padx=20, pady=5)
         tk.Label(row, text=title, width=12, anchor="w", font=("Segoe UI", 11), bg=BG, fg=FG).pack(side="left")
         return row
 
-    # 2) Размер окна — выпадающий список (readonly: вписать своё нельзя, только выбрать)
-    size_var = tk.StringVar(value=settings["window_size"])
-    size_box = ttk.Combobox(add_row("Размер окна:"), textvariable=size_var, state="readonly", width=16,
-                            values=game_options.size_choices(), font=("Segoe UI", 10))
-    size_box.pack(side="left")
-    tk.Label(dialog, text="Работает, когда полноэкранный режим выключен",
-             font=("Segoe UI", 8), bg=BG, fg=MUTED).pack(anchor="w", padx=20)
+    def add_title(text):
+        # Заголовок раздела («Моды сборки», «Мои моды»)
+        tk.Label(body, text=text, font=("Segoe UI", 11, "bold"), bg=BG, fg=FG).pack(anchor="w", padx=20, pady=(10, 2))
 
-    # 3) Язык игры — выпадающий список
-    names = list(game_options.LANGUAGES)                     # ["Русский", "English", "Українська"]
-    code = current.get("lang", game_options.DEFAULT_LANGUAGE)
-    language_name = code                                     # если язык не из нашего списка — покажем его код
-    for name, language_code in game_options.LANGUAGES.items():
-        if language_code == code:
-            language_name = name
-    if language_name not in names:
-        names.append(language_name)
-    language_var = tk.StringVar(value=language_name)
-    ttk.Combobox(add_row("Язык игры:"), textvariable=language_var, state="readonly", width=16,
-                 values=names, font=("Segoe UI", 10)).pack(side="left")
+    def add_hint(text):
+        # Мелкая серая подсказка
+        tk.Label(body, text=text, font=("Segoe UI", 8), bg=BG, fg=MUTED, justify="left").pack(anchor="w", padx=20)
 
-    # 4) Память — ползунок и подпись «6 ГБ»
-    ram_row = add_row("Память:")
-    ram_value_label = tk.Label(ram_row, width=6, font=("Segoe UI", 11, "bold"), bg=BG, fg=FG)
-    ram_hint_label = tk.Label(dialog, text="", font=("Segoe UI", 8), bg=BG, fg="#f0a030")
+    def show_pack(pack):
+        # Рисуем настройки сборки pack (старые убираем)
+        for child in body.winfo_children():
+            child.destroy()
+        key = pack_key(pack)
+        if key not in drafts:
+            drafts[key] = make_draft(pack)
+        draft = drafts[key]
+        shown.clear()
+        shown["pack"] = pack
 
-    def on_ram_change(value):
-        # Ползунок вызывает эту функцию при каждом движении — обновляем подпись
-        ram = int(float(value))
-        ram_value_label.config(text=str(ram) + " ГБ")
-        # Если Windows остаётся меньше 2 ГБ — предупреждаем оранжевым цветом
-        if max_ram - ram < 2:
-            ram_value_label.config(fg="#f0a030")
-            ram_hint_label.config(text="Windows почти не останется памяти — компьютер может тормозить")
+        # 1) Полноэкранный режим — галочка
+        shown["fullscreen"] = tk.BooleanVar(value=draft["fullscreen"])
+        tk.Checkbutton(body, text="Полноэкранный режим", variable=shown["fullscreen"],
+                       font=("Segoe UI", 11), bg=BG, fg=FG, selectcolor=BG,
+                       activebackground=BG, activeforeground=FG).pack(anchor="w", padx=20)
+
+        # 2) Размер окна — выпадающий список (readonly: вписать своё нельзя, только выбрать)
+        shown["size"] = tk.StringVar(value=draft["window_size"])
+        ttk.Combobox(add_row("Размер окна:"), textvariable=shown["size"], state="readonly", width=16,
+                     values=game_options.size_choices(), font=("Segoe UI", 10)).pack(side="left")
+        add_hint("Работает, когда полноэкранный режим выключен")
+
+        # 3) Язык игры — выпадающий список
+        names = list(game_options.LANGUAGES)       # ["Русский", "English", ...]
+        language_name = draft["lang"]              # если язык не из нашего списка — покажем его код
+        for name, language_code in game_options.LANGUAGES.items():
+            if language_code == draft["lang"]:
+                language_name = name
+        if language_name not in names:
+            names.append(language_name)
+        shown["language"] = tk.StringVar(value=language_name)
+        ttk.Combobox(add_row("Язык игры:"), textvariable=shown["language"], state="readonly", width=16,
+                     values=names, font=("Segoe UI", 10)).pack(side="left")
+
+        # 4) Память — ползунок и подпись «6 ГБ»
+        ram_row = add_row("Память:")
+        ram_value_label = tk.Label(ram_row, width=6, font=("Segoe UI", 11, "bold"), bg=BG, fg=FG)
+        ram_hint_label = tk.Label(body, text="", font=("Segoe UI", 8), bg=BG, fg="#f0a030")
+
+        def on_ram_change(value):
+            # Ползунок вызывает эту функцию при каждом движении — обновляем подпись
+            ram = int(float(value))
+            ram_value_label.config(text=str(ram) + " ГБ")
+            # Если Windows остаётся меньше 2 ГБ — предупреждаем оранжевым цветом
+            if max_ram - ram < 2:
+                ram_value_label.config(fg="#f0a030")
+                ram_hint_label.config(text="Windows почти не останется памяти — компьютер может тормозить")
+            else:
+                ram_value_label.config(fg=FG)
+                ram_hint_label.config(text="")
+
+        ram_scale = tk.Scale(ram_row, from_=MIN_RAM, to=max_ram, resolution=1, orient="horizontal",
+                             length=150, showvalue=False, command=on_ram_change,
+                             bg=ACCENT, fg=FG, troughcolor=TROUGH, highlightthickness=0,   # bg — цвет «ручки»
+                             activebackground=LIGHT_BLUE, sliderrelief="flat")
+        ram_scale.set(draft["ram"])
+        ram_scale.pack(side="left")
+        ram_value_label.pack(side="left", padx=(8, 0))
+        ram_hint_label.pack(anchor="w", padx=20)
+        on_ram_change(ram_scale.get())
+        shown["ram"] = ram_scale
+
+        # 5) Моды сборки, которые можно выключить (список берём из сборки на GitHub)
+        add_title("Моды сборки")
+        if key not in modpacks:
+            try:
+                modpacks[key] = pack_sync.get_modpack(pack["folder"], pack["repo"])
+            except Exception:
+                modpacks[key] = None   # нет связи или сборку ещё не выложили
+        shown["optional"] = {}
+        if modpacks[key] is None:
+            add_hint("Список недоступен: нет связи с GitHub или сборку ещё не выложили")
+        elif not modpacks[key].get("optional"):
+            add_hint("В этой сборке нет модов, которые можно выключить")
         else:
-            ram_value_label.config(fg=FG)
-            ram_hint_label.config(text="")
+            for entry in modpacks[key]["optional"]:
+                name = entry["name"]
+                shown["optional"][name] = make_check(body, name, name not in draft["disabled_mods"])
+            add_hint("Сними галочку, чтобы выключить мод. На сервер и других игроков это не влияет.")
 
-    ram_scale = tk.Scale(ram_row, from_=MIN_RAM, to=max_ram, resolution=1, orient="horizontal",
-                         length=150, showvalue=False, command=on_ram_change,
-                         bg=ACCENT, fg=FG, troughcolor=TROUGH, highlightthickness=0,   # bg — цвет «ручки»
-                         activebackground=LIGHT_BLUE, sliderrelief="flat")
-    ram_scale.set(min(settings["ram"], max_ram))   # не больше, чем есть памяти
-    ram_scale.pack(side="left")
-    ram_value_label.pack(side="left", padx=(8, 0))
-    ram_hint_label.pack(anchor="w", padx=20)
-    on_ram_change(ram_scale.get())
+        # 6) «Мои моды» — моды, которые игрок положил в свою папку
+        add_title("Мои моды")
+        shown["own"] = {}
+        if not own_names:
+            add_hint("Пока пусто. Положи свои моды (.jar) в папку «Мои моды» — кнопка ниже.")
+        for name in own_names:
+            ids = own_mods.read_mod_ids(os.path.join(MY_MODS_DIR, name))
+            if own_mods.is_banned(name, ids, banned):
+                continue   # запрещённый мод в списке не показываем вовсе
+            shown["own"][name] = make_check(body, name, name not in draft["disabled_own"])
+        add_hint("Свои моды работают в любой сборке. Если такой мод уже есть в сборке,\n"
+                 "лаунчер его пропустит.")
+
+        def open_my_mods():
+            os.makedirs(MY_MODS_DIR, exist_ok=True)
+            os.startfile(MY_MODS_DIR)
+
+        tk.Button(body, text="Открыть папку «Мои моды»", font=("Segoe UI", 9), bg=TROUGH, fg=FG,
+                  activebackground=ACCENT, activeforeground=WHITE, relief="flat",
+                  command=open_my_mods).pack(anchor="w", padx=20, pady=(6, 0))
+
+    def on_pack_change(event):
+        # Выбрали другую сборку: запоминаем текущую и рисуем выбранную
+        remember_shown()
+        show_pack(packs[pack_names.index(pack_var.get())])
+
+    pack_box.bind("<<ComboboxSelected>>", on_pack_change)
 
     def on_save():
-        # Память и размер окна — в настройки лаунчера, полный экран и язык — в options.txt игры
-        settings["ram"] = int(ram_scale.get())
-        settings["window_size"] = size_var.get()
-        write_settings()
-        changes = {"fullscreen": "true" if fullscreen_var.get() else "false"}
-        language = language_var.get()
-        if language in game_options.LANGUAGES:   # язык не из нашего списка оставляем как был
-            changes["lang"] = game_options.LANGUAGES[language]
+        # Память, размер окна и моды — в настройки лаунчера; полный экран и язык — в options.txt сборки
+        remember_shown()
         try:
-            game_options.write_options(GAME_DIR, changes)
-            # У StrongMine и EPIC MINI GAMES свои настройки игры — меняем и их, если эти сборки уже запускали
-            for pack in [STRONGMINE_PACK, EPIC_PACK]:
-                pack_dir = pack_game_dir(pack)
-                if os.path.exists(os.path.join(pack_dir, "options.txt")):
-                    game_options.write_options(pack_dir, changes)
+            for draft in drafts.values():
+                pack = draft["pack"]
+                own_settings = pack_settings(pack)
+                own_settings["ram"] = draft["ram"]
+                own_settings["window_size"] = draft["window_size"]
+                own_settings["disabled_mods"] = draft["disabled_mods"]
+                own_settings["disabled_own"] = draft["disabled_own"]
+                game_dir = pack_game_dir(pack)
+                os.makedirs(game_dir, exist_ok=True)
+                game_options.write_options(game_dir, {"fullscreen": "true" if draft["fullscreen"] else "false",
+                                                      "lang": draft["lang"]})
+            write_settings()
         except OSError as error:
-            messagebox.showerror("Настройки Minecraft", "Не удалось сохранить настройки игры:\n" + str(error),
+            messagebox.showerror("Настройки Minecraft", "Не удалось сохранить настройки:\n" + str(error),
                                  parent=dialog)
             return
         dialog.destroy()
@@ -577,6 +725,8 @@ def open_game_settings():
     tk.Button(dialog, text="Сохранить", font=("Segoe UI", 11, "bold"), width=12,
               bg=ACCENT, fg=WHITE, activebackground=LIGHT_BLUE, activeforeground=WHITE,
               relief="flat", command=on_save).pack(pady=12)
+
+    show_pack(packs[0])   # сначала показываем основную сборку
 
 
 # ---------- Основное окно ----------
@@ -605,7 +755,7 @@ def on_play(pack=MAIN_PACK):
 
     set_busy(True)   # защита от двойного нажатия
     # Память из «Настроек Minecraft», но не больше, чем есть в компьютере
-    ram_gb = str(min(settings["ram"], max_ram))   # 6 -> "6" (для строки -Xmx6G)
+    ram_gb = str(min(pack_settings(pack)["ram"], max_ram))   # 6 -> "6" (для строки -Xmx6G)
     # daemon=True — фоновая работа закончится вместе с окном
     threading.Thread(target=install_and_run, args=(nickname, password, ram_gb, pack), daemon=True).start()
 
@@ -665,6 +815,9 @@ def check_messages():
             window.deiconify()
             status_label.config(text="Ошибка")
             messagebox.showerror("Ошибка", message[1])
+        elif kind == "warning":
+            # Предупреждение (например, пропущенные «Мои моды») — игра всё равно запускается
+            messagebox.showwarning("Мои моды", message[1])
         elif kind == "done":
             set_busy(False)
             progress_bar["value"] = 0
@@ -806,7 +959,8 @@ def toggle_beta():
 
 
 # Кнопка «Настройки» (шестерёнка) в правом верхнем углу.
-# При нажатии раскрывается меню: «Моды», «Проверить моды», «Расположение папки», «Зарегистрироваться».
+# При нажатии раскрывается меню: «Настройки Minecraft», «Проверить моды», «Расположение папки»,
+# «Бета-режим», «Зарегистрироваться». Выключение модов теперь в «Настройках Minecraft».
 def open_game_folder():
     # Открываем папку лаунчера (%APPDATA%\.aetherium) в Проводнике
     os.makedirs(GAME_DIR, exist_ok=True)
@@ -816,7 +970,6 @@ def open_game_folder():
 settings_menu = tk.Menu(window, tearoff=0, font=("Segoe UI", 10), bg=TROUGH, fg=FG,
                         activebackground=ACCENT, activeforeground=WHITE)   # tearoff=0 — без лишней пунктирной строки
 settings_menu.add_command(label="Настройки Minecraft", command=open_game_settings)
-settings_menu.add_command(label="Моды", command=open_mods)
 settings_menu.add_command(label="Проверить моды", command=check_mods)
 settings_menu.add_command(label="Расположение папки", command=open_game_folder)
 # Бета-режим: галочка в меню. Включаешь — под «Играть» появляется кнопка сборки StrongMine
