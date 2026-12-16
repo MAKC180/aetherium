@@ -57,9 +57,11 @@ def get_modpack(folder="", repo=REPO):
     return modpack
 
 
-def download_file(base_url, rel_path, local_path):
-    # quote() заменяет пробелы и спецсимволы в имени файла на %20 и т.п., чтобы ссылка работала
-    url = base_url + urllib.parse.quote(rel_path)
+def download_file(base_url, rel_path, local_path, url=None):
+    # quote() заменяет пробелы и спецсимволы в имени файла на %20 и т.п., чтобы ссылка работала.
+    # url — своя ссылка у больших модов EPIC MINI GAMES (они лежат в разделе Releases)
+    if url is None:
+        url = base_url + urllib.parse.quote(rel_path)
     os.makedirs(os.path.dirname(local_path), exist_ok=True)
     response = requests.get(url, timeout=60)
     response.raise_for_status()
@@ -82,12 +84,13 @@ def get_disabled_files(modpack, disabled_names):
     return disabled_files
 
 
-def sync_pack(game_dir, modpack, callback, disabled_files=()):
+def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
     # callback — словарь функций, как у minecraft_launcher_lib:
     #   "setStatus"   — сообщить текст («Скачиваю ...»)
     #   "setMax"      — сколько всего шагов (для полоски загрузки)
     #   "setProgress" — сколько шагов уже сделано
     # disabled_files — моды, которые игрок выключил: их не качаем, а если есть — удаляем
+    # keep — имена файлов «Моих модов» игрока: их в папке mods не трогаем
     status = callback.get("setStatus", do_nothing)
     set_max = callback.get("setMax", do_nothing)
     set_progress = callback.get("setProgress", do_nothing)
@@ -112,7 +115,7 @@ def sync_pack(game_dir, modpack, callback, disabled_files=()):
         # До 3 попыток: иногда интернет или GitHub отдают файл с ошибкой
         for attempt in range(3):
             try:
-                download_file(modpack["base_url"], file["path"], local_path)
+                download_file(modpack["base_url"], file["path"], local_path, file.get("url"))
                 if sha1_of_file(local_path) == file["sha1"]:
                     return file   # файл правильный — готово
             except requests.RequestException:
@@ -139,7 +142,7 @@ def sync_pack(game_dir, modpack, callback, disabled_files=()):
     removed = 0
     if os.path.isdir(mods_dir):
         for name in os.listdir(mods_dir):
-            if "mods/" + name not in needed:
+            if "mods/" + name not in needed and name not in keep:
                 status("Удаляю лишний мод " + name)
                 os.remove(os.path.join(mods_dir, name))
                 removed += 1
