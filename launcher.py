@@ -14,7 +14,7 @@ import time          # пауза между проверками сервера
 import threading     # запуск работы в фоне
 import subprocess
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog, filedialog
 
 import minecraft_launcher_lib as mll
 import pack_sync
@@ -28,9 +28,12 @@ import game_options  # настройки самой игры: полный эк
 import own_mods      # «Мои моды» игрока и список запрещённых модов
 import xray_check    # прячем X-ray текстурпаки
 import guard_ticket  # «пропуск» на сервер для мода Aetherium Guard
+import admin_lock    # пароль администратора для «Моих модов»
+import admin_panel   # «Админ-панель»: игроки и моды сборок
+import pack_admin    # проверка ключа администратора
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.5"
+LAUNCHER_VERSION = "1.6"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -76,6 +79,8 @@ PACKS = [MAIN_PACK, EPIC_PACK, STRONGMINE_PACK]   # все сборки — дл
 
 # «Мои моды»: сюда игрок кладёт свои моды, лаунчер добавляет их в любую сборку
 MY_MODS_DIR = os.path.join(GAME_DIR, "my_mods")
+# Ключ администратора (меняет сборки на GitHub) — лежит только у админов
+ADMIN_KEY_FILE = os.path.join(GAME_DIR, "admin_key.txt")
 
 
 def pack_key(pack):
@@ -246,6 +251,11 @@ def pack_game_dir(pack):
     return os.path.join(GAME_DIR, pack["subdir"]) if pack["subdir"] else GAME_DIR
 
 
+def own_mods_allowed():
+    # «Мои моды» разрешены, если на этом компьютере вводили пароль администратора
+    return admin_lock.is_admin_key(settings.get("admin_key"))
+
+
 def sync_mods(pack, modpack, callback):
     # Приводим папку mods сборки в порядок: моды сборки + включённые «Мои моды» игрока.
     # Возвращаем (сколько скачали, сколько удалили, список пропущенных «Моих модов»).
@@ -253,9 +263,12 @@ def sync_mods(pack, modpack, callback):
     own_settings = pack_settings(pack)
     # Моды сборки, выключенные в «Настройках Minecraft», не скачиваем (а если уже скачаны — удаляем)
     disabled_files = pack_sync.get_disabled_files(modpack, own_settings["disabled_mods"])
-    # «Мои моды», включённые для этой сборки
-    enabled_own = [name for name in own_mods.list_own_mods(MY_MODS_DIR)
-                   if name not in own_settings["disabled_own"]]
+    # «Мои моды», включённые для этой сборки.
+    # Без пароля администратора на этом компьютере свои моды не ставим вовсе.
+    enabled_own = []
+    if own_mods_allowed():
+        enabled_own = [name for name in own_mods.list_own_mods(MY_MODS_DIR)
+                       if name not in own_settings["disabled_own"]]
     # keep — «Мои моды» в папке mods не удаляем как «лишние»
     downloaded, removed = pack_sync.sync_pack(game_dir, modpack, callback, disabled_files, keep=enabled_own)
     pack_paths = [file["path"] for file in modpack["files"] if file["path"] not in disabled_files]
@@ -676,6 +689,29 @@ def open_game_settings():
         # 6) «Мои моды» — моды, которые игрок положил в свою папку
         add_title("Мои моды")
         shown["own"] = {}
+        if not own_mods_allowed():
+            # Свои моды — только после пароля администратора (один раз на компьютере)
+            add_hint("Свои моды можно ставить только с паролем администратора.")
+
+            def ask_admin_password():
+                password = simpledialog.askstring("Пароль администратора", "Введи пароль администратора:",
+                                                  show="•", parent=dialog)
+                dialog.grab_set()   # окно пароля забрало «захват» — возвращаем его окну настроек
+                if password is None:
+                    return   # нажали «Отмена»
+                key = admin_lock.try_password(password.strip())
+                if key is None:
+                    messagebox.showerror("Пароль администратора", "Неверный пароль", parent=dialog)
+                    return
+                settings["admin_key"] = key   # запоминаем: на этом компьютере пароль уже вводили
+                write_settings()
+                remember_shown()
+                show_pack(pack)   # перерисовываем — теперь «Мои моды» открыты
+
+            tk.Button(body, text="Ввести пароль администратора", font=("Segoe UI", 9), bg=TROUGH, fg=FG,
+                      activebackground=ACCENT, activeforeground=WHITE, relief="flat",
+                      command=ask_admin_password).pack(anchor="w", padx=20, pady=(6, 0))
+            return
         if not own_names:
             add_hint("Пока пусто. Положи свои моды (.jar) в папку «Мои моды» — кнопка ниже.")
         for name in own_names:
@@ -963,6 +999,80 @@ def toggle_beta():
 # Кнопка «Настройки» (шестерёнка) в правом верхнем углу.
 # При нажатии раскрывается меню: «Настройки Minecraft», «Проверить моды», «Расположение папки»,
 # «Бета-режим», «Зарегистрироваться». Выключение модов теперь в «Настройках Minecraft».
+def read_admin_key():
+    # Ключ администратора с этого компьютера (или None, если его не загружали)
+    try:
+        with open(ADMIN_KEY_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def open_admin():
+    # «Админ-панель»: только для админа (галочка в списке игроков) с ключом администратора.
+    # Админ — тот, чей ник и пароль сейчас вписаны в окно лаунчера.
+    nickname = nick_entry.get().strip()
+    password = pass_entry.get()
+    if not nickname or not password:
+        messagebox.showinfo("Админ-панель", "Впиши в окне лаунчера ник и пароль админа")
+        return
+    status_label.config(text="Проверяю админа...")
+
+    def check():
+        # В фоне: пароль и галочка «Админ»
+        player = accounts.check_login(nickname, password)
+        return player
+
+    def checked(player):
+        status_label.config(text="Готов к запуску")
+        if player is None:
+            messagebox.showerror("Админ-панель", "Неверный ник или пароль")
+            return
+        if not player.get("admin"):
+            messagebox.showerror("Админ-панель", "Админ-панель — только для админов")
+            return
+        token = read_admin_key()
+        if token is None:
+            token = load_admin_key()
+            if token is None:
+                return
+        admin_panel.open_admin_panel(window, player["nick"], token, PACKS)
+
+    def failed(error):
+        status_label.config(text="Готов к запуску")
+        messagebox.showerror("Админ-панель", str(error))
+
+    admin_panel.run_in_background(window, check, checked, failed)
+
+
+def load_admin_key():
+    # Ключа на этом компьютере нет — просим выбрать файл, который прислал хозяин
+    if not messagebox.askokcancel("Ключ администратора",
+                                  "На этом компьютере нет ключа администратора.\n"
+                                  "Выбери файл с ключом, который тебе прислали (admin_key.txt)."):
+        return None
+    path = filedialog.askopenfilename(title="Файл с ключом администратора",
+                                      filetypes=[("Текстовый файл", "*.txt"), ("Все файлы", "*.*")])
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            token = f.read().strip()
+    except OSError as error:
+        messagebox.showerror("Ключ администратора", "Не получилось прочитать файл:\n" + str(error))
+        return None
+    # Проверяем, что ключ может менять все сборки
+    bad = pack_admin.check_key(token, sorted(set(pack["repo"] for pack in PACKS)))
+    if bad:
+        messagebox.showerror("Ключ администратора", "Этот ключ не подходит: он не может менять\n" + "\n".join(bad))
+        return None
+    os.makedirs(GAME_DIR, exist_ok=True)
+    with open(ADMIN_KEY_FILE, "w", encoding="utf-8") as f:
+        f.write(token)
+    messagebox.showinfo("Ключ администратора", "Ключ сохранён. Больше выбирать его не нужно.")
+    return token
+
+
 def open_game_folder():
     # Открываем папку лаунчера (%APPDATA%\.aetherium) в Проводнике
     os.makedirs(GAME_DIR, exist_ok=True)
@@ -979,6 +1089,7 @@ beta_var = tk.BooleanVar(value=settings["beta"])
 settings_menu.add_checkbutton(label="Бета-режим (StrongMine)", variable=beta_var, command=toggle_beta)
 settings_menu.add_separator()   # тонкая черта — отделяет аккаунт от настроек игры
 settings_menu.add_command(label="Зарегистрироваться", command=open_register)
+settings_menu.add_command(label="Админ-панель", command=open_admin)
 
 
 def show_settings_menu():

@@ -131,6 +131,26 @@ def set_password(nickname, password):
     change_players(change, "Новый пароль " + nickname)
 
 
+def list_players():
+    # Для админ-панели: все игроки [{"nick", "admin"}], по алфавиту
+    players, sha = load_players()
+    return sorted(({"nick": p["nick"], "admin": bool(p.get("admin"))} for p in players),
+                  key=lambda p: p["nick"].lower())
+
+
+def set_admin(nickname, is_admin):
+    # Для админ-панели: назначить или снять админа
+    def change(players):
+        player = find_player(players, nickname)
+        if player is None:
+            raise RuntimeError("Игрока " + nickname + " нет")
+        if is_admin:
+            player["admin"] = True
+        else:
+            player.pop("admin", None)
+    change_players(change, ("Админ: " if is_admin else "Не админ: ") + nickname)
+
+
 def remove_player(nickname):
     # Для админа: удалить аккаунт
     def remove(players):
