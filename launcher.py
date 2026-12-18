@@ -27,9 +27,10 @@ import server_list   # добавляем наш сервер в список «
 import game_options  # настройки самой игры: полный экран, размер окна, язык
 import own_mods      # «Мои моды» игрока и список запрещённых модов
 import xray_check    # прячем X-ray текстурпаки
+import guard_ticket  # «пропуск» на сервер для мода Aetherium Guard
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.4"
+LAUNCHER_VERSION = "1.5"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -338,7 +339,8 @@ def install_and_run(nickname, password, ram_gb, pack):
             "username": nickname,
             "uuid": offline_uuid(nickname),
             "token": "0",
-            "jvmArguments": ["-Xmx" + ram_gb + "G"],
+            # -Daetherium.ticket — «пропуск» на сервер: без него мод Aetherium Guard не пустит
+            "jvmArguments": ["-Xmx" + ram_gb + "G", "-Daetherium.ticket=" + guard_ticket.make_ticket(nickname)],
             "launcherName": "Aetherium",
             "launcherVersion": LAUNCHER_VERSION,
             "customResolution": True,          # открыть окно игры нужного размера
