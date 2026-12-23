@@ -1,14 +1,19 @@
 # pack_sync.py — шаг 3: приводим папку игры в точное соответствие со сборкой на GitHub.
 
 import os
+import time
 import hashlib
+import threading
 import urllib.parse
 import requests   # библиотека для скачивания из интернета
 import accounts   # отсюда берём запрос к GitHub с ключом
-from concurrent.futures import ThreadPoolExecutor, as_completed   # скачивание по нескольку файлов сразу
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED   # скачивание по нескольку файлов сразу
 
 REPO = "MAKC180/aetherium-pack"   # репозиторий сборки на GitHub
 DOWNLOAD_THREADS = 6              # сколько файлов качать одновременно
+SLOW_SPEED = 500 * 1024           # медленнее этого (байт в секунду) — пробуем новое соединение
+SLOW_AFTER = 5                    # но не раньше, чем через столько секунд
+MAX_RECONNECTS = 6                # и не больше стольких раз на файл (если интернет и правда медленный)
 
 
 def sha1_of_file(path):
@@ -57,21 +62,64 @@ def get_modpack(folder="", repo=REPO):
     return modpack
 
 
-def download_file(base_url, rel_path, local_path, url=None):
-    # quote() заменяет пробелы и спецсимволы в имени файла на %20 и т.п., чтобы ссылка работала.
-    # url — своя ссылка у больших модов EPIC MINI GAMES (они лежат в разделе Releases)
-    if url is None:
-        url = base_url + urllib.parse.quote(rel_path)
-    os.makedirs(os.path.dirname(local_path), exist_ok=True)
-    response = requests.get(url, timeout=60)
-    response.raise_for_status()
-    with open(local_path, "wb") as f:
-        f.write(response.content)
-
-
 def do_nothing(*args):
     # Пустая функция — если нам не передали, кому сообщать о прогрессе
     pass
+
+
+def download_file(base_url, rel_path, local_path, url=None, on_bytes=do_nothing):
+    # quote() заменяет пробелы и спецсимволы в имени файла на %20 и т.п., чтобы ссылка работала.
+    # url — своя ссылка у больших модов EPIC MINI GAMES (они лежат в разделе Releases)
+    # on_bytes — сообщаем, сколько байт только что пришло: по этому считается оставшееся время
+    if url is None:
+        url = base_url + urllib.parse.quote(rel_path)
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    done = 0         # сколько байт файла уже на диске
+    reconnects = 0
+    with open(local_path, "wb") as f:
+        while True:
+            # identity — без сжатия, иначе нельзя продолжить файл с нужного байта
+            headers = {"Accept-Encoding": "identity"}
+            if done:
+                headers["Range"] = "bytes={}-".format(done)   # «дай с этого места»
+            # stream=True — получаем файл кусками, а не весь разом в конце
+            with requests.get(url, headers=headers, stream=True, timeout=(15, 30)) as response:
+                response.raise_for_status()
+                if done and response.status_code != 206:
+                    # сервер не стал продолжать и отдаёт файл сначала
+                    f.seek(0)
+                    f.truncate()
+                    on_bytes(-done)
+                    done = 0
+                    reconnects = MAX_RECONNECTS   # и больше не переподключаемся
+                length = int(response.headers.get("content-length") or 0)
+                got = 0
+                started = time.monotonic()
+                for chunk in response.iter_content(64 * 1024):
+                    f.write(chunk)
+                    done += len(chunk)
+                    got += len(chunk)
+                    on_bytes(len(chunk))
+                    # У части игроков GitHub отдаёт некоторые соединения в сотню раз медленнее
+                    # остальных. Такое бросаем и открываем новое — с того же места.
+                    spent = time.monotonic() - started
+                    if (reconnects < MAX_RECONNECTS and spent >= SLOW_AFTER
+                            and got < SLOW_SPEED * spent
+                            and length - got > SLOW_SPEED * SLOW_AFTER):
+                        break   # осталось ещё много, а идёт еле-еле
+                else:
+                    return      # файл скачан до конца
+            reconnects += 1
+
+
+def time_text(seconds):
+    # 45 -> "45 с", 200 -> "4 мин", 4000 -> "1 ч 7 мин". Всегда с округлением вверх.
+    if seconds < 55:
+        return "{} с".format(max(5, int(seconds / 5 + 1) * 5))
+    minutes = int(seconds / 60 + 0.99)
+    if minutes < 60:
+        return "{} мин".format(minutes)
+    return "{} ч {} мин".format(minutes // 60, minutes % 60)
 
 
 def get_disabled_files(modpack, disabled_names):
@@ -110,30 +158,65 @@ def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
 
     # 2) Скачиваем их по нескольку сразу (DOWNLOAD_THREADS штук одновременно).
     #    Пока один мод качается, остальные не ждут — так в несколько раз быстрее.
+    received = [0]             # сколько байт уже пришло по всем файлам вместе
+    lock = threading.Lock()    # чтобы помощники не меняли это число одновременно
+
+    def add_bytes(count):
+        with lock:
+            received[0] += count
+
     def download_one(file):
         local_path = os.path.join(game_dir, file["path"])
         # До 3 попыток: иногда интернет или GitHub отдают файл с ошибкой
         for attempt in range(3):
+            got = [0]   # сколько пришло за эту попытку
+
+            def on_bytes(count):
+                got[0] += count
+                add_bytes(count)
+
             try:
-                download_file(modpack["base_url"], file["path"], local_path, file.get("url"))
+                download_file(modpack["base_url"], file["path"], local_path, file.get("url"), on_bytes)
                 if sha1_of_file(local_path) == file["sha1"]:
                     return file   # файл правильный — готово
             except requests.RequestException:
                 pass              # ошибка сети — просто пробуем ещё раз
+            add_bytes(-got[0])    # попытка не удалась — эти байты не в счёт
         # сюда попадаем, только если все 3 попытки не удались
         raise RuntimeError("Не удалось скачать файл: " + file["path"])
 
     if to_download:
-        set_max(len(to_download))
+        # Полоска и время считаются по мегабайтам: файлы очень разные по размеру
+        total = sum(file.get("size", 0) for file in to_download) or 1
+        set_max(total)
         status(f"Скачиваю моды: 0 из {len(to_download)}")
         # pool — «бригада» из нескольких помощников, каждый качает свой файл
         with ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS) as pool:
-            jobs = [pool.submit(download_one, file) for file in to_download]
-            # as_completed отдаёт задания по мере того, как они заканчиваются
-            for done, job in enumerate(as_completed(jobs), start=1):
-                job.result()   # если файл не скачался — здесь появится ошибка
-                set_progress(done)
-                status(f"Скачиваю моды: {done} из {len(to_download)}")
+            waiting = {pool.submit(download_one, file) for file in to_download}
+            done = 0
+            started = time.monotonic()
+            history = [(started, 0)]   # (когда, сколько байт было) за последние 15 секунд
+            while waiting:
+                # ждём, пока что-то скачается, но не дольше секунды — потом обновляем надпись
+                finished, waiting = wait(waiting, timeout=1, return_when=FIRST_COMPLETED)
+                for job in finished:
+                    job.result()   # если файл не скачался — здесь появится ошибка
+                    done += 1
+                now = time.monotonic()
+                got = min(received[0], total)
+                history.append((now, got))
+                while len(history) > 2 and now - history[1][0] >= 15:
+                    history.pop(0)
+                speed = (got - history[0][1]) / max(now - history[0][0], 0.001)
+                text = f"Скачиваю моды: {done} из {len(to_download)}"
+                text += f" · {got // 1048576} из {total // 1048576} МБ"
+                if now - started >= 3 and waiting:
+                    if speed > 0:
+                        text += " · осталось ~" + time_text((total - got) / speed)
+                    else:
+                        text += " · жду сеть"
+                set_progress(got)
+                status(text)
 
     # 3) Удаляем из mods моды, которых больше нет в сборке
     #    (папку config не чистим: моды сами создают там свои файлы)
