@@ -13,6 +13,7 @@ import shutil        # удаление папки целиком (испорч�
 import time          # пауза между проверками сервера
 import threading     # запуск работы в фоне
 import subprocess
+import requests      # чтобы узнать ошибку «связь оборвалась»
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 
@@ -33,7 +34,7 @@ import admin_panel   # «Админ-панель»: игроки и моды с�
 import pack_admin    # проверка ключа администратора
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.7"
+LAUNCHER_VERSION = "1.8"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -246,6 +247,56 @@ def install_minecraft(mc_version, callback):
         mll.install.install_minecraft_version(mc_version, GAME_DIR, callback=callback)
 
 
+# Инструкция, если связь оборвалась при скачивании (по-русски и по-китайски — для друга из Китая)
+NETWORK_HELP = (
+    "Связь оборвалась во время скачивания.\n"
+    "Так бывает при плохом интернете или если провайдер режет зарубежные серверы (например, в Китае).\n\n"
+    "Что сделать:\n"
+    "1. Нажми «Играть» ещё раз. Уже скачанное лаунчер заново не качает.\n"
+    "2. Не помогает — включи VPN на время установки. Потом для игры он не нужен.\n\n"
+    "下载时连接中断。\n"
+    "1. 再次点击「Играть」（开始游戏）。已下载的文件不会重新下载。\n"
+    "2. 如果仍然失败，请在安装期间开启 VPN。安装完成后玩游戏不需要 VPN。"
+)
+
+# Инструкция, если игра упала сразу после запуска. {log} — путь к файлу с причиной
+CRASH_HELP = (
+    "Игра закрылась с ошибкой.\n\n"
+    "Чаще всего это недокачанные файлы игры после обрыва связи.\n"
+    "Нажми «Да» — лаунчер удалит файлы установки Minecraft и NeoForge\n"
+    "(моды, миры и настройки останутся). Потом нажми «Играть» — всё скачается заново.\n"
+    "Если интернет плохой — включи VPN на время установки.\n\n"
+    "Не помогло — пришли админу этот файл:\n{log}\n\n"
+    "游戏异常关闭。通常是网络中断导致游戏文件下载不完整。\n"
+    "点击「Да」（是）：启动器会删除 Minecraft 和 NeoForge 的安装文件（模组、存档和设置会保留）。\n"
+    "然后点击「Играть」（开始游戏）重新下载。网络不好时请开启 VPN。\n"
+    "如果还是不行，请把上面的文件发给管理员。"
+)
+
+
+def is_network_error(error):
+    # Это обрыв связи при скачивании? (например, ошибка 10054 «хост разорвал подключение»)
+    if isinstance(error, (requests.ConnectionError, requests.Timeout,
+                          requests.exceptions.ChunkedEncodingError, ConnectionError, TimeoutError)):
+        return True
+    text = str(error)
+    return "10054" in text or "Connection aborted" in text or "Не удалось скачать файл" in text
+
+
+def repair_install():
+    # Удаляем файлы установки Minecraft, Java и NeoForge — при «Играть» они скачаются заново.
+    # Моды, миры и настройки лежат в других папках и не трогаются.
+    for folder in ("versions", "runtime", os.path.join("libraries", "net", "neoforged")):
+        shutil.rmtree(os.path.join(GAME_DIR, folder), ignore_errors=True)
+
+
+def remember_admin(is_admin):
+    # Запоминаем, админ ли игрок: только админам видно раздел «Мои моды»
+    if settings.get("is_admin") != bool(is_admin):
+        settings["is_admin"] = bool(is_admin)
+        write_settings()
+
+
 def pack_game_dir(pack):
     # Папка игры сборки: у основной — сама .aetherium, у StrongMine — .aetherium\strongmine
     return os.path.join(GAME_DIR, pack["subdir"]) if pack["subdir"] else GAME_DIR
@@ -304,6 +355,7 @@ def install_and_run(nickname, password, ram_gb, pack):
         # от больших/маленьких букв зависит ID игрока, а с ним и вещи в мире
         nickname = player["nick"]
         messages.put(("nick", nickname))   # окно запишет этот ник в поле и в настройки
+        messages.put(("admin", bool(player.get("admin"))))   # админ ли — для раздела «Мои моды»
 
         status("Проверяю моды " + pack["name"] + "...")
         modpack = pack_sync.get_modpack(pack["folder"], pack["repo"])
@@ -367,10 +419,20 @@ def install_and_run(nickname, password, ram_gb, pack):
         messages.put(("hide",))   # прячем окно, пока идёт игра
         # CREATE_NO_WINDOW — чтобы не выскакивало чёрное окно консоли Java
         discord = discord_status.show_playing(pack["name"])   # «Играет в Aetherium» в Discord
-        subprocess.run(command, cwd=game_dir, creationflags=subprocess.CREATE_NO_WINDOW)
+        # Всё, что пишет игра, сохраняем в файл: если она упадёт, там будет причина
+        log_path = os.path.join(game_dir, "logs", "aetherium-launch.txt")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "wb") as log_file:
+            game = subprocess.run(command, cwd=game_dir, stdout=log_file, stderr=subprocess.STDOUT,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
         discord_status.hide(discord)               # игра закрыта — убираем статус
         messages.put(("show",))   # игра закрыта — показываем окно снова
-        status("Игра закрыта")
+        if game.returncode != 0:
+            # Обычный выход из игры — код 0. Другой код — игра упала
+            status("Игра закрылась с ошибкой")
+            messages.put(("crashed", log_path))
+        else:
+            status("Игра закрыта")
     except PermissionError as error:
         # Windows не дала изменить файл: он занят (игра ещё работает) или его держит антивирус
         messages.put(("error", "Windows не даёт изменить файл игры:\n" + str(error.filename) +
@@ -378,7 +440,10 @@ def install_and_run(nickname, password, ram_gb, pack):
                       " или файл блокирует антивирус.\n"
                       "Перезагрузи компьютер и нажми «Играть» снова."))
     except Exception as error:
-        messages.put(("error", str(error)))
+        if is_network_error(error):
+            messages.put(("network", str(error)))   # обрыв связи — покажем инструкцию
+        else:
+            messages.put(("error", str(error)))
 
     messages.put(("done",))       # работа закончена — можно снова нажимать «Играть»
 
@@ -686,9 +751,13 @@ def open_game_settings():
                 shown["optional"][name] = make_check(body, name, name not in draft["disabled_mods"])
             add_hint("Сними галочку, чтобы выключить мод. На сервер и других игроков это не влияет.")
 
-        # 6) «Мои моды» — моды, которые игрок положил в свою папку
-        add_title("Мои моды")
+        # 6) «Мои моды» — моды, которые игрок положил в свою папку.
+        #    Обычные игроки этот раздел не видят вовсе: только админы
+        #    или те, кто уже вводил пароль администратора на этом компьютере.
         shown["own"] = {}
+        if not own_mods_allowed() and not settings.get("is_admin"):
+            return
+        add_title("Мои моды")
         if not own_mods_allowed():
             # Свои моды — только после пароля администратора (один раз на компьютере)
             add_hint("Свои моды можно ставить только с паролем администратора.")
@@ -853,6 +922,18 @@ def check_messages():
             window.deiconify()
             status_label.config(text="Ошибка")
             messagebox.showerror("Ошибка", message[1])
+        elif kind == "network":
+            # Связь оборвалась при скачивании — объясняем, что делать
+            window.deiconify()
+            status_label.config(text="Связь оборвалась")
+            messagebox.showwarning("Связь оборвалась", NETWORK_HELP + "\n\n(" + message[1][:200] + ")")
+        elif kind == "crashed":
+            # Игра закрылась с ошибкой — предлагаем переустановить файлы игры
+            if messagebox.askyesno("Игра закрылась с ошибкой", CRASH_HELP.format(log=message[1]), icon="warning"):
+                repair_install()
+                status_label.config(text="Файлы установки удалены — нажми «Играть»")
+        elif kind == "admin":
+            remember_admin(message[1])
         elif kind == "warning":
             # Предупреждение (например, пропущенные «Мои моды») — игра всё равно запускается
             messagebox.showwarning("Мои моды", message[1])
@@ -1028,6 +1109,7 @@ def open_admin():
         if player is None:
             messagebox.showerror("Админ-панель", "Неверный ник или пароль")
             return
+        remember_admin(player.get("admin"))
         if not player.get("admin"):
             messagebox.showerror("Админ-панель", "Админ-панель — только для админов")
             return
