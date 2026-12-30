@@ -13,7 +13,9 @@ import shutil        # удаление папки целиком (испорч�
 import time          # пауза между проверками сервера
 import threading     # запуск работы в фоне
 import subprocess
-import requests      # чтобы узнать ошибку «связь оборвалась»
+import tempfile      # временная папка для установщика NeoForge
+import zipfile       # проверка, что установщик скачался целым
+import requests     # чтобы узнать ошибку «связь оборвалась»
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 
@@ -34,7 +36,7 @@ import admin_panel   # «Админ-панель»: игроки и моды с�
 import pack_admin    # проверка ключа администратора
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.8"
+LAUNCHER_VERSION = "1.9"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -274,6 +276,66 @@ CRASH_HELP = (
 )
 
 
+# Откуда брать установщик NeoForge.
+# OFFLINE — наш установщик на GitHub: всё нужное уже внутри, в интернет он не ходит
+# (из Китая серверы NeoForge часто недоступны). Делает его Claude для каждой версии NeoForge.
+# OFFICIAL — обычный установщик NeoForge: сам докачивает файлы с серверов NeoForge и Mojang.
+NEOFORGE_OFFLINE_URL = "https://github.com/MAKC180/aetherium-pack/releases/download/neoforge/neoforge-{v}-offline.jar"
+NEOFORGE_OFFICIAL_URL = "https://maven.neoforged.net/releases/net/neoforged/neoforge/{v}/neoforge-{v}-installer.jar"
+
+# Если NeoForge так и не встал. {log} — файл, где написана причина
+NEOFORGE_HELP = (
+    "Не получилось установить NeoForge.\n\n"
+    "Чаще всего это обрыв связи с серверами NeoForge или Mojang.\n"
+    "Нажми «Играть» ещё раз. Не помогает — включи VPN на время установки.\n\n"
+    "Не помогло — пришли админу этот файл:\n{log}\n\n"
+    "NeoForge 安装失败。通常是与服务器的连接中断。\n"
+    "请再次点击「Играть」（开始游戏）。如果仍然失败，请在安装期间开启 VPN。\n"
+    "如果还是不行，请把上面的文件发给管理员。"
+)
+
+
+def install_neoforge(neoforge_version, java_path, status):
+    # Ставим NeoForge. Сначала наш офлайн-установщик с GitHub (GitHub работает почти везде),
+    # если его нет или он не сработал — официальный установщик, до 3 попыток
+    # (уже скачанные им файлы он второй раз не качает, так что каждая попытка продвигается дальше).
+    log_path = os.path.join(GAME_DIR, "logs", "neoforge-install.txt")   # сюда пишет установщик
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    open(log_path, "wb").close()   # очищаем файл от прошлой установки
+    # Установщику нужен файл профилей, как у обычного лаунчера Minecraft
+    if not mll.vanilla_launcher.do_vanilla_launcher_profiles_exists(GAME_DIR):
+        mll.vanilla_launcher.create_empty_vanilla_launcher_profiles_file(GAME_DIR)
+
+    # (ссылка, что добавить к команде, надпись для игрока)
+    tries = [(NEOFORGE_OFFLINE_URL, ["--offline"], "")]
+    for number in range(1, 4):
+        tries.append((NEOFORGE_OFFICIAL_URL, [], " (попытка " + str(number) + " из 3)"))
+
+    with tempfile.TemporaryDirectory(prefix="aetherium-") as temp_dir:
+        installer = os.path.join(temp_dir, "installer.jar")
+        downloaded = None   # какой установщик сейчас лежит в installer
+        for url, extra, note in tries:
+            url = url.format(v=neoforge_version)
+            status("Ставлю NeoForge " + neoforge_version + note + "...")
+            if downloaded != url:
+                try:
+                    pack_sync.download_file("", "", installer, url)
+                except requests.RequestException:
+                    continue   # этот установщик не скачался — пробуем следующий
+                if not zipfile.is_zipfile(installer):
+                    continue   # скачалось что-то не то
+                downloaded = url
+            with open(log_path, "ab") as log:
+                log.write(("\n===== " + url + " " + " ".join(extra) + "\n").encode("utf-8"))
+                log.flush()
+                result = subprocess.run([java_path, "-jar", installer, "--install-client", GAME_DIR] + extra,
+                                        cwd=temp_dir, stdout=log, stderr=subprocess.STDOUT,
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+            if result.returncode == 0:
+                return   # NeoForge установлен
+    raise RuntimeError(NEOFORGE_HELP.format(log=log_path))
+
+
 def is_network_error(error):
     # Это обрыв связи при скачивании? (например, ошибка 10054 «хост разорвал подключение»)
     if isinstance(error, (requests.ConnectionError, requests.Timeout,
@@ -374,8 +436,7 @@ def install_and_run(nickname, password, ram_gb, pack):
         installed = [v["id"] for v in mll.utils.get_installed_versions(GAME_DIR)]
         if version_id not in installed:
             status("Ставлю NeoForge " + neoforge_version + "...")
-            neoforge.install(mc_version, GAME_DIR, loader_version=neoforge_version,
-                             callback=callback, java=java_path)
+            install_neoforge(neoforge_version, java_path, status)
 
         # Моды сборки и «Мои моды». Пропущенные свои моды — показываем игроку
         downloaded, removed, skipped = sync_mods(pack, modpack, callback)
@@ -1171,10 +1232,33 @@ beta_var = tk.BooleanVar(value=settings["beta"])
 settings_menu.add_checkbutton(label="Бета-режим (StrongMine)", variable=beta_var, command=toggle_beta)
 settings_menu.add_separator()   # тонкая черта — отделяет аккаунт от настроек игры
 settings_menu.add_command(label="Зарегистрироваться", command=open_register)
-settings_menu.add_command(label="Админ-панель", command=open_admin)
+# «Админ-панель» добавляется в меню только админам — см. show_settings_menu
+
+
+def check_admin_in_background():
+    # При запуске лаунчера узнаём, админ ли игрок с сохранённым ником
+    # (чтобы показать ему «Админ-панель», даже если он сегодня ещё не нажимал «Играть»)
+    nickname = settings.get("nickname")
+    if not nickname:
+        return
+    try:
+        players = accounts.list_players()
+    except Exception:
+        return   # нет связи — оставляем как было
+    for player in players:
+        if player["nick"].lower() == nickname.lower():
+            messages.put(("admin", player["admin"]))
+            return
+    messages.put(("admin", False))   # такого игрока нет
 
 
 def show_settings_menu():
+    # «Админ-панель» в меню — только у админов: добавляем или убираем последний пункт
+    has_admin_item = settings_menu.entrycget("end", "label") == "Админ-панель"
+    if settings.get("is_admin") and not has_admin_item:
+        settings_menu.add_command(label="Админ-панель", command=open_admin)
+    elif not settings.get("is_admin") and has_admin_item:
+        settings_menu.delete("end")
     # Показываем меню прямо под кнопкой-шестерёнкой
     x = settings_button.winfo_rootx()
     y = settings_button.winfo_rooty() + settings_button.winfo_height()
@@ -1209,6 +1293,8 @@ threading.Thread(target=check_launcher_update, daemon=True).start()
 threading.Thread(target=updater.cleanup_old, daemon=True).start()
 # Следим за сервером (раз в 30 секунд)
 threading.Thread(target=watch_server, daemon=True).start()
+# Админ ли игрок — для пункта «Админ-панель» и раздела «Мои моды»
+threading.Thread(target=check_admin_in_background, daemon=True).start()
 
 window.protocol("WM_DELETE_WINDOW", on_window_close)   # что делать при нажатии крестика
 
