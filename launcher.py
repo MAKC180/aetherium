@@ -34,9 +34,12 @@ import guard_ticket  # «пропуск» на сервер для мода Aeth
 import admin_lock    # пароль администратора для «Моих модов»
 import admin_panel   # «Админ-панель»: игроки и моды сборок
 import pack_admin    # проверка ключа администратора
+import radmin_embed  # плашка Radmin VPN внутри окна лаунчера
+import custom_packs  # «Свои сборки» (тестовая версия)
+import mod_manager   # менеджер модов своей сборки (поиск на Modrinth)
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "1.9"
+LAUNCHER_VERSION = "2.0"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -905,6 +908,7 @@ def set_busy(busy):
     play_button.config(state=state)
     epic_button.config(state=state)
     beta_button.config(state=state)
+    own_play_button.config(state=state)
 
 
 def on_play(pack=MAIN_PACK):
@@ -942,6 +946,7 @@ def on_window_close():
         save_current_fields()
     except OSError:
         pass   # не получилось записать файл — всё равно закрываем
+    radmin_plate.release()   # отдаём окно Radmin обратно — он продолжит работать сам
     window.destroy()
 
 
@@ -1002,6 +1007,7 @@ def check_messages():
             set_busy(False)
             progress_bar["value"] = 0
         elif kind == "restart":
+            radmin_plate.release()   # отдаём окно Radmin обратно
             window.destroy()   # закрываем старую версию лаунчера
             return
         elif kind == "registered":
@@ -1033,7 +1039,7 @@ def check_messages():
 
 window = tk.Tk()
 window.title("Aetherium " + LAUNCHER_VERSION)
-window.geometry("420x470")
+window.geometry("672x468")   # широкое окно: слева вход, справа Radmin и кнопки «Играть»
 window.resizable(False, False)
 window.configure(bg=BG)
 
@@ -1046,47 +1052,82 @@ logo_image = tk.PhotoImage(file=os.path.join(PICTURES_DIR, "logo.png"))         
 icon_image = tk.PhotoImage(file=os.path.join(PICTURES_DIR, "logo_small.png"))    # лиса 32×32
 window.iconphoto(True, icon_image)   # значок в углу окна и на панели задач (и у всех окон лаунчера)
 
+# Расположение — по макету владельца из Excalidraw (x, y — от левого верхнего угла окна, в пикселях).
+# Левая колонка: лиса, «Aetherium», ник, пароль. Правая: плашка Radmin, статус сервера, кнопки «Играть».
+
 # Заголовок: лиса слева, слово «Aetherium» справа
-title_row = tk.Frame(window, bg=BG)
-title_row.pack(pady=(12, 6))
-tk.Label(title_row, image=logo_image, bg=BG).pack(side="left", padx=(0, 8))
-tk.Label(title_row, text="Aetherium", font=("Segoe UI", 22, "bold"), bg=BG, fg=WHITE).pack(side="left")
+tk.Label(window, image=logo_image, bg=BG).place(x=20, y=18)
+tk.Label(window, text="Aetherium", font=("Segoe UI", 22, "bold"), bg=BG, fg=WHITE).place(x=90, y=26)
 
 # Строка «Ник»
-row = tk.Frame(window, bg=BG)
-row.pack(pady=5)
-tk.Label(row, text="Ник:", width=8, anchor="w", font=("Segoe UI", 11), bg=BG, fg=FG).pack(side="left")
-nick_entry = tk.Entry(row, width=22, font=("Segoe UI", 11), bg=FIELD, relief="flat")
+tk.Label(window, text="Ник:", font=("Segoe UI", 11), bg=BG, fg=FG).place(x=26, y=94)
+nick_entry = tk.Entry(window, font=("Segoe UI", 11), bg=FIELD, relief="flat")
 nick_entry.insert(0, settings.get("nickname", ""))
-nick_entry.pack(side="left")
+nick_entry.place(x=90, y=94, width=181, height=23)
 
 # Строка «Пароль» — show="•" прячет символы
-row = tk.Frame(window, bg=BG)
-row.pack(pady=5)
-tk.Label(row, text="Пароль:", width=8, anchor="w", font=("Segoe UI", 11), bg=BG, fg=FG).pack(side="left")
-pass_entry = tk.Entry(row, width=22, font=("Segoe UI", 11), show="•", bg=FIELD, relief="flat")
+tk.Label(window, text="Пароль:", font=("Segoe UI", 11), bg=BG, fg=FG).place(x=26, y=128)
+pass_entry = tk.Entry(window, font=("Segoe UI", 11), show="•", bg=FIELD, relief="flat")
 pass_entry.insert(0, settings["password"])
-pass_entry.pack(side="left")
+pass_entry.place(x=90, y=128, width=181, height=24)
 
 # Галочка «Запомнить пароль»
 remember_var = tk.BooleanVar(value=settings["remember"])
 tk.Checkbutton(window, text="Запомнить пароль", variable=remember_var,
                font=("Segoe UI", 9), bg=BG, fg=FG, selectcolor=BG,
-               activebackground=BG, activeforeground=FG).pack()
+               activebackground=BG, activeforeground=FG).place(x=22, y=162)
 
 max_ram = get_max_ram()   # сколько памяти в компьютере (для ползунка в «Настройках Minecraft»)
 
-# Статус сервера: строка «● Сервер онлайн · ...» и ники игроков под ней
+# Плашка Radmin VPN — сюда лаунчер вставит настоящую плашку из окна Radmin (см. radmin_embed.py)
+radmin_frame = tk.Frame(window, width=radmin_embed.PLATE_W, height=radmin_embed.PLATE_H, bg=TROUGH)
+radmin_frame.place(x=389, y=58)
+radmin_info = tk.Label(radmin_frame, text="Запускаю Radmin VPN...", font=("Segoe UI", 9), bg=TROUGH, fg=MUTED)
+radmin_info.place(relx=0.5, rely=0.5, anchor="center")
+
+
+def on_radmin_button():
+    # «Открыть Radmin ⤢» — показать окно Radmin целиком справа от лаунчера.
+    # «Вернуть в лаунчер» — снова спрятать его в плашку.
+    if radmin_plate.detached:
+        radmin_plate.bring_back()
+    else:
+        x = window.winfo_rootx() + window.winfo_width() + 8
+        y = window.winfo_rooty()
+        radmin_plate.open_separately(x, y)
+    update_radmin_button()
+
+
+RADMIN_PLATE_BG = "#252e3d"   # цвет самой плашки Radmin — у значка ⤢ такой же фон
+
+
+def update_radmin_button():
+    if radmin_plate.detached:
+        radmin_button.config(text="↩", bg=TROUGH, activebackground=TROUGH)   # вернуть в лаунчер
+        radmin_info.config(text="Radmin открыт отдельным окном")
+    else:
+        radmin_button.config(text="⤢", bg=RADMIN_PLATE_BG, activebackground=RADMIN_PLATE_BG)
+        radmin_info.config(text="Запускаю Radmin VPN...")
+
+
+# Значок ⤢ в правом верхнем углу плашки: открыть Radmin целиком (↩ — вернуть обратно)
+radmin_button = tk.Button(window, text="⤢", font=("Segoe UI Symbol", 10), bg=RADMIN_PLATE_BG, fg=LIGHT_BLUE,
+                          activebackground=RADMIN_PLATE_BG, activeforeground=WHITE, relief="flat", bd=0,
+                          cursor="hand2", command=on_radmin_button)
+radmin_button.place(x=389 + radmin_embed.PLATE_W - 4, y=58 + 2, anchor="ne")
+radmin_button.lift()   # поверх плашки Radmin
+
+# Статус сервера: строка «● Сервер онлайн · ...» и ники игроков под ней — над кнопками «Играть»
 server_label = tk.Label(window, text="● Проверяю сервер...", font=("Segoe UI", 10), bg=BG, fg=MUTED)
-server_label.pack(pady=(6, 0))
-players_label = tk.Label(window, text="", font=("Segoe UI", 9), bg=BG, fg=MUTED, wraplength=380)
-players_label.pack()
+server_label.place(x=517, y=180, anchor="center")
+players_label = tk.Label(window, text="", font=("Segoe UI", 8), bg=BG, fg=MUTED, wraplength=287)
+players_label.place(x=517, y=192, anchor="n")
 
 # Кнопка «Играть»
-play_button = tk.Button(window, text="Играть TerraSouth Arkaim", font=("Segoe UI", 14, "bold"), padx=16,
+play_button = tk.Button(window, text="Играть TerraSouth Arkaim", font=("Segoe UI", 14, "bold"),
                         bg=PLAY, fg=WHITE, activebackground=PLAY_PRESSED, activeforeground=WHITE, relief="flat",
                         command=on_play)
-play_button.pack(pady=(8, 12))
+play_button.place(x=374, y=232, width=287, height=52)
 
 
 # Эффект при наведении мыши: кнопка чуть светлеет, а когда мышь уходит — снова обычная.
@@ -1104,16 +1145,133 @@ play_button.bind("<Enter>", on_play_hover)
 play_button.bind("<Leave>", on_play_leave)
 
 # Кнопка EPIC MINI GAMES — сразу под основной, видна всем
-epic_button = tk.Button(window, text="Играть EPIC MINI GAMES", font=("Segoe UI", 12, "bold"), padx=16,
+epic_button = tk.Button(window, text="Играть EPIC MINI GAMES", font=("Segoe UI", 12, "bold"),
                         bg=EPIC, fg=WHITE, activebackground=EPIC_PRESSED, activeforeground=WHITE, relief="flat",
                         command=lambda: on_play(EPIC_PACK))
-epic_button.pack(pady=(0, 12))
+epic_button.place(x=374, y=294, width=287, height=34)
 epic_button.bind("<Enter>", lambda event: epic_button.config(bg=EPIC_HOVER)
                  if str(epic_button["state"]) == "normal" else None)
 epic_button.bind("<Leave>", lambda event: epic_button.config(bg=EPIC))
 
+# «Свои сборки» — слева под паролем: выпадающий список сборок и зелёная кнопка «Играть»
+own_pack_var = tk.StringVar()
+own_pack_box = ttk.Combobox(window, textvariable=own_pack_var, state="readonly", font=("Segoe UI", 10),
+                            justify="center")
+own_pack_box.place(x=26, y=222, width=180, height=26)
+
+
+def own_packs():
+    return settings.setdefault("own_packs", [])
+
+
+def refresh_own_packs(select=None):
+    # Обновляем выпадающий список; select — какую сборку выбрать
+    titles = [custom_packs.pack_title(pack) for pack in own_packs()]
+    own_pack_box.config(values=titles + [custom_packs.NEW_PACK_ITEM])
+    if select is not None:
+        own_pack_var.set(custom_packs.pack_title(select))
+    elif titles:
+        own_pack_var.set(titles[0])
+    else:
+        own_pack_var.set(custom_packs.NEW_PACK_ITEM)
+
+
+def on_own_pack_created(pack):
+    own_packs().append(pack)
+    os.makedirs(os.path.join(GAME_DIR, "custom", pack["folder"], "mods"), exist_ok=True)
+    write_settings()
+    refresh_own_packs(select=pack)
+
+
+def ask_new_pack():
+    colors = {"bg": BG, "fg": FG, "muted": MUTED, "field": FIELD, "accent": ACCENT, "white": WHITE,
+              "trough": TROUGH, "light_blue": LIGHT_BLUE}
+    custom_packs.open_new_pack_dialog(window, colors, [pack["name"] for pack in own_packs()], on_own_pack_created)
+
+
+def on_own_pack_selected(event):
+    # Выбрали «＋ Создать сборку…» — открываем окно создания, а в списке оставляем прежнюю сборку
+    if own_pack_var.get() == custom_packs.NEW_PACK_ITEM:
+        refresh_own_packs()
+        ask_new_pack()
+
+
+own_pack_box.bind("<<ComboboxSelected>>", on_own_pack_selected)
+
+
+def chosen_own_pack():
+    # Выбранная своя сборка (или None, если выбран пункт «＋ Создать сборку…»)
+    for pack in own_packs():
+        if custom_packs.pack_title(pack) == own_pack_var.get():
+            return pack
+    return None
+
+
+def own_pack_dir(pack):
+    return os.path.join(GAME_DIR, "custom", pack["folder"])
+
+
+def open_own_mods():
+    # Кнопка «Моды» — менеджер модов выбранной сборки
+    pack = chosen_own_pack()
+    if pack is None:
+        ask_new_pack()
+        return
+    mod_manager.open_mod_manager(window, pack, own_pack_dir(pack))
+
+
+def delete_own_pack():
+    pack = chosen_own_pack()
+    if pack is None:
+        return
+    if not messagebox.askyesno("Удалить сборку", "Удалить сборку «" + pack["name"] + "»?\n\n"
+                               "Её моды, миры и настройки тоже удалятся."):
+        return
+    own_packs().remove(pack)
+    write_settings()
+    # Удаляем папку, только если она лежит прямо внутри custom — чтобы не стереть лишнего
+    folder = os.path.abspath(own_pack_dir(pack))
+    if os.path.dirname(folder) == os.path.abspath(os.path.join(GAME_DIR, "custom")):
+        shutil.rmtree(folder, ignore_errors=True)
+    refresh_own_packs()
+
+
+own_mods_button = tk.Button(window, text="Моды", font=("Segoe UI", 10, "bold"), bg=TROUGH, fg=FG,
+                            activebackground=ACCENT, activeforeground=WHITE, relief="flat", cursor="hand2",
+                            command=open_own_mods)
+own_mods_button.place(x=211, y=222, width=60, height=26)
+
+# Правый клик по списку своих сборок — меню
+own_pack_menu = tk.Menu(window, tearoff=0, font=("Segoe UI", 10), bg=TROUGH, fg=FG,
+                        activebackground=ACCENT, activeforeground=WHITE)
+own_pack_menu.add_command(label="Моды", command=open_own_mods)
+own_pack_menu.add_command(label="Открыть папку",
+                          command=lambda: chosen_own_pack() and os.startfile(own_pack_dir(chosen_own_pack())))
+own_pack_menu.add_separator()
+own_pack_menu.add_command(label="Удалить сборку", command=delete_own_pack)
+own_pack_box.bind("<Button-3>", lambda event: chosen_own_pack() and own_pack_menu.tk_popup(event.x_root,
+                                                                                           event.y_root))
+
+
+def on_own_play():
+    if own_pack_var.get() == custom_packs.NEW_PACK_ITEM:
+        ask_new_pack()
+        return
+    # ТЕСТОВАЯ ВЕРСИЯ: запуск своей сборки сделаем следующим шагом вместе с менеджером модов
+    messagebox.showinfo("Своя сборка", "Это тестовая версия: запуск своей сборки\n"
+                                       "и менеджер модов сделаю следующим шагом.")
+
+
+own_play_button = tk.Button(window, text="Играть", font=("Segoe UI", 12, "bold"),
+                            bg=BETA, fg=WHITE, activebackground=BETA_PRESSED, activeforeground=WHITE,
+                            relief="flat", command=on_own_play)
+own_play_button.place(x=26, y=258, width=245, height=30)
+own_play_button.bind("<Enter>", lambda event: own_play_button.config(bg=BETA_HOVER)
+                     if str(own_play_button["state"]) == "normal" else None)
+own_play_button.bind("<Leave>", lambda event: own_play_button.config(bg=BETA))
+
 # Кнопка бета-сборки StrongMine — под EPIC. Видна только в бета-режиме (шестерёнка -> «Бета-режим»).
-beta_button = tk.Button(window, text="Играть StrongMine (бета)", font=("Segoe UI", 12, "bold"), padx=16,
+beta_button = tk.Button(window, text="Играть StrongMine (бета)", font=("Segoe UI", 12, "bold"),
                         bg=BETA, fg=WHITE, activebackground=BETA_PRESSED, activeforeground=WHITE, relief="flat",
                         command=lambda: on_play(STRONGMINE_PACK))
 beta_button.bind("<Enter>", lambda event: beta_button.config(bg=BETA_HOVER)
@@ -1122,13 +1280,11 @@ beta_button.bind("<Leave>", lambda event: beta_button.config(bg=BETA))
 
 
 def show_beta_button():
-    # Бета-режим включён — кнопка StrongMine под EPIC и окно чуть выше; выключен — прячем
+    # Бета-режим включён — кнопка StrongMine под EPIC; выключен — прячем
     if settings["beta"]:
-        beta_button.pack(after=epic_button, pady=(0, 12))
-        window.geometry("420x520")
+        beta_button.place(x=374, y=338, width=287, height=34)
     else:
-        beta_button.pack_forget()
-        window.geometry("420x470")
+        beta_button.place_forget()
 
 
 def toggle_beta():
@@ -1269,7 +1425,7 @@ settings_button = tk.Button(window, text="⚙", font=("Segoe UI Symbol", 14),
                             bg=BG, fg=FG, activebackground=TROUGH, activeforeground=FG,
                             relief="flat", bd=0, cursor="hand2", command=show_settings_menu)
 # place — поставить в точное место: в правый верхний угол с отступом 8 точек
-settings_button.place(relx=1.0, x=-8, y=8, anchor="ne")
+settings_button.place(x=661, y=8, anchor="ne")
 
 # Полоска загрузки и текст под ней
 style = ttk.Style()
@@ -1280,12 +1436,38 @@ style.configure("Horizontal.TProgressbar", background=LIGHT_BLUE, troughcolor=TR
 style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, arrowcolor=BG)
 style.map("TCombobox", fieldbackground=[("readonly", FIELD)], selectbackground=[("readonly", FIELD)],
           selectforeground=[("readonly", "black")])
-progress_bar = ttk.Progressbar(window, length=360, mode="determinate")
-progress_bar.pack()
+progress_bar = ttk.Progressbar(window, mode="determinate")
+progress_bar.place(x=24, y=398, width=637, height=11)
 status_label = tk.Label(window, text="Готов к запуску", font=("Segoe UI", 9), bg=BG, fg=MUTED)
-status_label.pack(pady=5)
+status_label.place(x=336, y=430, anchor="center")
+
+# Плашка Radmin: находим окно Radmin (если не запущен — запускаем) и держим его в рамке
+radmin_plate = radmin_embed.RadminPlate(radmin_frame)
+radmin_started = [False]   # запускали ли мы Radmin сами (чтобы не запускать его снова и снова)
+
+
+def keep_radmin_plate():
+    # Раз в полсекунды проверяем, что плашка Radmin на месте
+    try:
+        was_detached = radmin_plate.detached
+        if not radmin_plate.keep() and not radmin_started[0]:
+            radmin_started[0] = True
+            radmin_embed.start_radmin()
+        if was_detached != radmin_plate.detached:
+            update_radmin_button()   # окно Radmin закрыли — оно снова в плашке
+    except Exception:
+        pass   # что-то пошло не так с окном Radmin — лаунчер работает и без плашки
+    window.after(500, keep_radmin_plate)
+
+
+if radmin_embed.is_installed():
+    window.after(300, keep_radmin_plate)
+else:
+    radmin_info.config(text="Radmin VPN не установлен")
+    radmin_button.place_forget()
 
 show_beta_button()   # в бета-режиме сразу видна кнопка StrongMine
+refresh_own_packs()  # список своих сборок
 # Пока проверяем обновления лаунчера — кнопки выключены
 set_busy(True)
 threading.Thread(target=check_launcher_update, daemon=True).start()
