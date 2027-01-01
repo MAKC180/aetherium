@@ -14,7 +14,10 @@ from tkinter import ttk, messagebox
 import own_mods
 import mod_icons
 from admin_panel import (run_in_background, setup_styles, make_button, make_table, size_text, StatusBar,
-                         BG, PANEL, FG, MUTED, WHITE, FIELD, TROUGH, TROUGH_HOVER, DANGER, DANGER_HOVER)
+                         BG, PANEL, FG, MUTED, WHITE, FIELD, TROUGH, TROUGH_HOVER, DANGER, DANGER_HOVER,
+                         ACCENT, LIGHT_BLUE)
+
+MIN_RAM = 2   # меньше 2 ГБ Minecraft точно не запустится
 
 API = "https://api.modrinth.com/v2"
 HEADERS = {"User-Agent": "Aetherium-launcher/1.0"}   # Modrinth просит, чтобы программа себя называла
@@ -181,8 +184,41 @@ def base_name(file_name):
     return file_name[:-len(".disabled")] if file_name.endswith(".disabled") else file_name
 
 
-def open_mod_manager(parent, pack, pack_dir):
-    # Окно «Моды — <название сборки>»
+def make_ram_row(parent, pack, max_ram, default_ram, on_change):
+    # «Память: [ползунок] 6 ГБ» — сколько памяти дать игре в этой сборке.
+    # Значение сразу пишем в сборку (pack["ram"]) и зовём on_change — лаунчер сохранит настройки.
+    row = tk.Frame(parent, bg=BG)
+    tk.Label(row, text="Память:", font=("Segoe UI", 10), bg=BG, fg=FG).pack(side="left")
+    value_label = tk.Label(row, width=6, anchor="w", font=("Segoe UI", 10, "bold"), bg=BG, fg=FG)
+    hint_label = tk.Label(row, text="", font=("Segoe UI", 8), bg=BG, fg="#f0a030")
+
+    def moved(value):
+        ram = int(float(value))
+        value_label.config(text=str(ram) + " ГБ")
+        # Если Windows останется меньше 2 ГБ — предупреждаем оранжевым
+        low = max_ram - ram < 2
+        value_label.config(fg="#f0a030" if low else FG)
+        hint_label.config(text="Windows почти не останется памяти" if low else "")
+        if pack.get("ram") != ram:
+            pack["ram"] = ram
+            on_change()
+
+    scale = tk.Scale(row, from_=MIN_RAM, to=max_ram, resolution=1, orient="horizontal", length=150,
+                     showvalue=False, bg=ACCENT, fg=FG, troughcolor=TROUGH, highlightthickness=0,
+                     activebackground=LIGHT_BLUE, sliderrelief="flat")
+    scale.set(min(max(pack.get("ram", default_ram), MIN_RAM), max_ram))
+    scale.config(command=moved)   # после set — чтобы открытие окна не считалось изменением
+    scale.pack(side="left", padx=(8, 0))
+    value_label.pack(side="left", padx=(8, 0))
+    hint_label.pack(side="left")
+    value_label.config(text=str(scale.get()) + " ГБ")
+    return row
+
+
+def open_mod_manager(parent, pack, pack_dir, max_ram=16, default_ram=6, on_ram_change=lambda: None):
+    # Окно «Моды — <название сборки>».
+    # max_ram — сколько памяти в компьютере; default_ram — память, если в сборке её ещё не выбирали;
+    # on_ram_change — вызываем, когда игрок подвинул ползунок памяти (лаунчер сохранит настройки)
     setup_styles()
     mods = PackMods(pack_dir, pack["minecraft"], pack["loader"])
 
@@ -201,7 +237,8 @@ def open_mod_manager(parent, pack, pack_dir):
     status = StatusBar(window)
     if mods.loader is None:
         tk.Label(window, text="Эта сборка без загрузчика модов — моды в неё поставить нельзя.",
-                 font=("Segoe UI", 11), bg=BG, fg=MUTED).pack(pady=40)
+                 font=("Segoe UI", 11), bg=BG, fg=MUTED).pack(pady=(40, 16))
+        make_ram_row(window, pack, max_ram, default_ram, on_ram_change).pack()
         return
 
     notebook = ttk.Notebook(window, style="Admin.TNotebook")
@@ -230,6 +267,7 @@ def open_mod_manager(parent, pack, pack_dir):
     bar.pack(fill="x", padx=16, pady=(10, 8))
     count_label = tk.Label(bar, text="", font=("Segoe UI", 10), bg=BG, fg=MUTED)
     count_label.pack(side="left")
+    make_ram_row(bar, pack, max_ram, default_ram, on_ram_change).pack(side="right")
     table_frame, table = make_table(installed_tab, [("name", "Мод", 420, True), ("on", "Включён", 90, False),
                                                     ("size", "Размер", 90, False)])
     add_icon_column(table)
@@ -352,6 +390,7 @@ def open_mod_manager(parent, pack, pack_dir):
             messagebox.showinfo("Установить", "Выбери мод в списке (зелёные с ✓ уже стоят)", parent=window)
             return
         messages = []
+        working = [True]   # пока True — раз в 0,2 с показываем, что сейчас скачивается
         status.busy("Ставлю моды...")
 
         def work():
@@ -361,17 +400,24 @@ def open_mod_manager(parent, pack, pack_dir):
             return done
 
         def poll():
+            if not working[0] or not window.winfo_exists():
+                return
             if messages:
                 status.label.config(text=messages[-1])
-            if status.bar.winfo_ismapped():
-                window.after(200, poll)
+            window.after(200, poll)
 
         def finished(done):
+            working[0] = False
             status.done("Установлено: " + ", ".join(done))
             show_installed()
             do_search()
 
-        run_in_background(window, work, finished, lambda error: (status.error(str(error)), show_installed()))
+        def failed(error):
+            working[0] = False
+            status.error(str(error))
+            show_installed()
+
+        run_in_background(window, work, finished, failed)
         poll()
 
     make_button(search_bar, "Найти", do_search).pack(side="left", padx=8)

@@ -187,20 +187,61 @@ def find_models(state_text):
     return found
 
 
+RESULTS_FILE = ".aetherium_xray.json"   # в папке сборки: какие паки уже проверены и чистые
+CHECK_VERSION = 1   # поменять, если поменяется сама проверка — тогда всё проверится заново
+
+
+def pack_signature(path):
+    # «Подпись» пака: если она та же, что в прошлый раз, — пак не менялся и проверять его снова
+    # не нужно (проверка HD-пака 512×512 — около 4 секунд, 1024×1024 — около 15).
+    # Для zip — размер и дата файла; для папки — размеры и даты тех файлов, которые мы проверяем.
+    if not os.path.isdir(path):
+        info = os.stat(path)
+        return [CHECK_VERSION, info.st_size, info.st_mtime_ns]
+    parts = [CHECK_VERSION]
+    for block in BLOCKS:
+        for inner in ("textures/block/" + block + ".png", "models/block/" + block + ".json",
+                      "blockstates/" + block + ".json"):
+            try:
+                info = os.stat(os.path.join(path, "assets", "minecraft", *inner.split("/")))
+                parts.append([inner, info.st_size, info.st_mtime_ns])
+            except OSError:
+                pass
+    return parts
+
+
 def hide_xray_packs(game_dir, banned):
     # Проверяем все текстурпаки сборки; X-ray паки молча переносим в скрытую папку.
+    # Чистые паки запоминаем и в следующий раз не проверяем, пока пак не изменится.
     # Возвращаем, сколько паков спрятали.
     packs_dir = os.path.join(game_dir, "resourcepacks")
     if not os.path.isdir(packs_dir):
         return 0
     hidden_dir = os.path.join(game_dir, HIDDEN_DIR)
     words = [word.lower() for word in banned.get("words", [])]
+    results_path = os.path.join(game_dir, RESULTS_FILE)
+    try:
+        with open(results_path, encoding="utf-8") as f:
+            clean = json.load(f)   # имя пака -> подпись, когда он оказался чистым
+    except (OSError, ValueError):
+        clean = {}
+    checked = {}
     hidden = 0
     for name in os.listdir(packs_dir):
         path = os.path.join(packs_dir, name)
         if not (os.path.isdir(path) or name.lower().endswith(".zip")):
             continue   # это не текстурпак
-        if not (any(word in name.lower() for word in words) or is_xray_pack(path)):
+        if any(word in name.lower() for word in words):
+            is_bad = True
+        else:
+            signature = pack_signature(path)
+            if clean.get(name) == signature:
+                is_bad = False   # этот пак уже проверяли, и он с тех пор не менялся
+            else:
+                is_bad = is_xray_pack(path)
+            if not is_bad:
+                checked[name] = signature
+        if not is_bad:
             continue
         os.makedirs(hidden_dir, exist_ok=True)
         # Делаем папку скрытой (атрибут Windows «скрытый» = 2), чтобы её не было видно в Проводнике
@@ -212,4 +253,9 @@ def hide_xray_packs(game_dir, banned):
             os.remove(target)
         shutil.move(path, target)
         hidden += 1
+    try:
+        with open(results_path, "w", encoding="utf-8") as f:
+            json.dump(checked, f)   # только паки, которые есть сейчас, — старые записи уходят сами
+    except OSError:
+        pass
     return hidden

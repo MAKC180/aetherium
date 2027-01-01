@@ -47,6 +47,8 @@ def run_in_background(dialog, work, on_done, on_error):
     thread.start()
 
     def wait():
+        if not dialog.winfo_exists():
+            return   # окно уже закрыли — показывать результат некуда
         if thread.is_alive():
             dialog.after(100, wait)
         elif "error" in result:
@@ -277,6 +279,8 @@ def build_mods_tab(tab, token, packs):
         state["message"] = text
 
     def poll():
+        if not tab.winfo_exists():
+            return   # админ-панель закрыли — больше не проверяем
         if state.get("message"):
             status.label.config(text=state["message"], fg=MUTED)
             state["message"] = None
@@ -367,6 +371,11 @@ def build_mods_tab(tab, token, packs):
         refresh()
         status.error("Ошибка")
         messagebox.showerror("Моды сборок", str(error), parent=tab)
+
+    def save_failed(error):
+        # «Сохранить» не прошло: сборка на GitHub прежняя, черновик не тронут
+        failed(RuntimeError(str(error) + "\n\nСборка на GitHub не изменилась. Несохранённые изменения "
+                                         "остались — можно нажать «Сохранить» ещё раз."))
 
     def load_pack():
         pack = packs[state["pack"]]
@@ -494,7 +503,7 @@ def build_mods_tab(tab, token, packs):
         if not messagebox.askyesno("Сохранить", text, parent=tab):
             return
         set_busy("Сохраняю...")
-        run_in_background(tab, lambda: editor.apply_pending(say), lambda r: finished("Сохранено на GitHub ✓"), failed)
+        run_in_background(tab, lambda: editor.apply_pending(say), lambda r: finished("Сохранено на GitHub ✓"), save_failed)
 
     def cancel():
         if not ready() or not pending():
@@ -643,6 +652,8 @@ def build_players_tab(tab, my_nick):
         player = chosen()
         if player is None:
             return
+        if player["admin"] and accounts.is_owner(player["nick"]):
+            return   # у хозяина админа не снимаем — молча ничего не делаем
         if player["admin"] and player["nick"].lower() == my_nick.lower():
             status.done("Снять админа с самого себя нельзя", good=False)
             return
@@ -669,6 +680,8 @@ def build_players_tab(tab, my_nick):
         player = chosen()
         if player is None:
             return
+        if accounts.is_owner(player["nick"]):
+            return   # аккаунт хозяина не удаляем — молча ничего не делаем
         if player["nick"].lower() == my_nick.lower():
             status.done("Удалить самого себя нельзя", good=False)
             return

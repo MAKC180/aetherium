@@ -12,6 +12,7 @@
 #   3) одним новым снимком записываем изменения в папке mods и новый modpack.json.
 
 import os
+import copy
 import json
 import base64
 import hashlib
@@ -216,7 +217,22 @@ class PackEditor:
             "tag_name": BIG_TAG, "target_commitish": "main", "name": "Большие моды",
             "body": "Моды больше " + str(BIG_FILE_MB) + " МБ. Их скачивает лаунчер Aetherium — не удалять."})
 
+    def keep_on_error(self, work):
+        # Выполняем work(). Если не вышло (например, оборвалась связь) — возвращаем список
+        # сборки в памяти к тому, что на GitHub. Иначе полусделанные изменения остались бы
+        # в памяти, и следующее «Сохранить» молча отправило бы их вместе с новыми.
+        snapshot = copy.deepcopy(self.modpack)
+        try:
+            return work()
+        except BaseException:
+            self.modpack = snapshot
+            raise
+
     def add_mods(self, file_paths, say, remove_paths=(), message=None, optional_changes=None):
+        return self.keep_on_error(lambda: self.add_mods_work(file_paths, say, remove_paths, message,
+                                                             optional_changes))
+
+    def add_mods_work(self, file_paths, say, remove_paths=(), message=None, optional_changes=None):
         # Добавляем моды (.jar с компьютера админа). Мод с тем же именем файла заменяется.
         # remove_paths — какие моды заодно удалить (всё — одним снимком).
         changes = self.drop(remove_paths)
@@ -274,8 +290,12 @@ class PackEditor:
     def remove_mods(self, paths, say):
         # Удаляем моды из сборки (paths — "mods/имя.jar")
         say("Удаляю...")
-        changes = self.drop(paths)
-        self.save(changes, ("Удалены моды: " + ", ".join(p[len("mods/"):] for p in paths))[:500])
+
+        def work():
+            changes = self.drop(paths)
+            self.save(changes, ("Удалены моды: " + ", ".join(p[len("mods/"):] for p in paths))[:500])
+
+        self.keep_on_error(work)
 
     # ---------- Вся папка модов ----------
 
@@ -327,9 +347,13 @@ class PackEditor:
     def set_optional(self, path, title, say):
         # title — название в «Настройках Minecraft» (мод можно выключить); None — мод обязательный
         say("Сохраняю...")
-        self.set_optional_entry(path, title)
-        name = path[len("mods/"):]
-        self.save([], ("Можно выключить: " if title else "Обязательный: ") + name)
+
+        def work():
+            self.set_optional_entry(path, title)
+            name = path[len("mods/"):]
+            self.save([], ("Можно выключить: " if title else "Обязательный: ") + name)
+
+        self.keep_on_error(work)
 
     def set_optional_entry(self, path, title):
         # Меняем список «можно выключить» в modpack.json (без отправки на GitHub)

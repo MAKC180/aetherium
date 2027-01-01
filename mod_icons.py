@@ -17,7 +17,7 @@ from PIL import Image   # Pillow: tkinter сам не умеет открыва�
 SIZE = 32                      # сторона картинки в таблице
 MAX_BYTES = 5 * 1024 * 1024    # картинки больше 5 МБ не берём
 MAX_SIDE = 4096                # и слишком огромные по размеру тоже
-CACHE_DIR = os.path.join(os.environ["APPDATA"], ".aetherium", "cache", "mod_icons")
+CACHE_DIR = os.path.join(os.environ["APPDATA"], ".aetherium", "launcher", "mod_icons")
 HEADERS = {"User-Agent": "Aetherium-launcher/1.0"}
 
 

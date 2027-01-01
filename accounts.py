@@ -138,8 +138,19 @@ def list_players():
                   key=lambda p: p["nick"].lower())
 
 
+# Хозяин: у него нельзя снять админа и нельзя удалить его аккаунт
+OWNER_NICK = "HE_MAKC"
+
+
+def is_owner(nickname):
+    return nickname.lower() == OWNER_NICK.lower()
+
+
 def set_admin(nickname, is_admin):
     # Для админ-панели: назначить или снять админа
+    if not is_admin and is_owner(nickname):
+        raise RuntimeError("Нельзя")
+
     def change(players):
         player = find_player(players, nickname)
         if player is None:
@@ -153,6 +164,9 @@ def set_admin(nickname, is_admin):
 
 def remove_player(nickname):
     # Для админа: удалить аккаунт
+    if is_owner(nickname):
+        raise RuntimeError("Нельзя")
+
     def remove(players):
         player = find_player(players, nickname)
         if player is None:

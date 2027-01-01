@@ -85,11 +85,21 @@ def install_update(download_url, callback):
         os.remove(new_path)
         raise RuntimeError("Новая версия скачалась не полностью")
 
-    # 2) Меняем файлы местами (запущенную программу можно переименовать, но не удалить)
+    # 2) Меняем файлы местами (запущенную программу можно переименовать, но не удалить).
+    #    Новый файл часто пару секунд держит антивирус (проверяет его) — тогда пробуем ещё.
+    #    Если так и не вышло — возвращаем старую версию на место, чтобы ярлык продолжал работать.
     if os.path.exists(old_path):
         os.remove(old_path)
     os.rename(exe_path, old_path)
-    os.rename(new_path, exe_path)
+    for attempt in range(20):
+        try:
+            os.rename(new_path, exe_path)
+            break   # новая версия на месте
+        except OSError:
+            time.sleep(0.5)
+    else:
+        os.rename(old_path, exe_path)   # возвращаем старую — лаунчер работает как раньше
+        raise RuntimeError("Не получилось поставить новую версию (файл занят антивирусом?)")
 
     # 3) Запускаем новую версию
     start_exe(exe_path)

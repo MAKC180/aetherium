@@ -37,9 +37,10 @@ import pack_admin    # проверка ключа администратора
 import radmin_embed  # плашка Radmin VPN внутри окна лаунчера
 import custom_packs  # «Свои сборки» (тестовая версия)
 import mod_manager   # менеджер модов своей сборки (поиск на Modrinth)
+import crash_check   # почему закрылась игра (лог и отчёт о вылете)
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "2.0"
+LAUNCHER_VERSION = "2.1"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -47,7 +48,9 @@ if installer.install_if_needed(LAUNCHER_VERSION):
     sys.exit(0)
 
 GAME_DIR = os.path.join(os.environ["APPDATA"], ".aetherium")   # папка игры
-SETTINGS_FILE = os.path.join(GAME_DIR, "aetherium_settings.json")
+# Файлы самого лаунчера (настройки, ключ админа, логи установки, картинки модов) — в .aetherium\launcher
+LAUNCHER_DIR = os.path.join(GAME_DIR, "launcher")
+SETTINGS_FILE = os.path.join(LAUNCHER_DIR, "aetherium_settings.json")
 MIN_RAM = 2           # меньше 2 ГБ сборка точно не запустится
 NICK_RULE = r"[A-Za-z0-9_]{3,16}"   # ник: 3–16 символов, латиница, цифры и _ (так требует Minecraft)
 
@@ -73,25 +76,171 @@ EPIC_PRESSED = "#6446bd"
 # Сборки, в которые можно играть.
 #   repo     — репозиторий на GitHub, где лежит сборка;
 #   folder   — где сборка лежит внутри репозитория ("" — в корне);
-#   subdir   — папка игры этой сборки внутри .aetherium: моды, миры, настройки игры.
-#              У StrongMine и EPIC MINI GAMES она своя, чтобы их моды и миры не смешивались
-#              с основной. Minecraft, Java и NeoForge у сборок общие — второй раз их не качаем.
-MAIN_PACK = {"name": "TerraSouth Arkaim", "repo": "MAKC180/aetherium-pack", "folder": "", "subdir": ""}
+#   dir      — папка игры этой сборки внутри .aetherium\packs\main: моды, миры, настройки игры.
+#              У каждой сборки своя, чтобы моды и миры не смешивались.
+#              Minecraft, Java и NeoForge у сборок общие — второй раз их не качаем.
+#   key      — короткое имя сборки в файле настроек
+MAIN_PACK = {"name": "TerraSouth Arkaim", "repo": "MAKC180/aetherium-pack", "folder": "",
+             "dir": "terrasouth", "key": "main"}
 STRONGMINE_PACK = {"name": "StrongMine", "repo": "MAKC180/aetherium-pack", "folder": "strongmine/",
-                   "subdir": "strongmine"}
+                   "dir": "strongmine", "key": "strongmine"}
 # EPIC MINI GAMES обновляет друг своей программой «EPIC обновление модов» — поэтому отдельный репозиторий
-EPIC_PACK = {"name": "EPIC MINI GAMES", "repo": "MAKC180/aetherium-epic", "folder": "", "subdir": "epic"}
+EPIC_PACK = {"name": "EPIC MINI GAMES", "repo": "MAKC180/aetherium-epic", "folder": "",
+             "dir": "epic", "key": "epic"}
 PACKS = [MAIN_PACK, EPIC_PACK, STRONGMINE_PACK]   # все сборки — для окна «Настройки Minecraft»
 
-# «Мои моды»: сюда игрок кладёт свои моды, лаунчер добавляет их в любую сборку
-MY_MODS_DIR = os.path.join(GAME_DIR, "my_mods")
+# «Мои моды»: у каждой сборки своя папка my_mods (см. my_mods_dir). Что лежит в ней —
+# лаунчер добавляет в эту сборку.
+OLD_MY_MODS_DIR = os.path.join(GAME_DIR, "my_mods")   # раньше одна папка на все сборки
 # Ключ администратора (меняет сборки на GitHub) — лежит только у админов
-ADMIN_KEY_FILE = os.path.join(GAME_DIR, "admin_key.txt")
+ADMIN_KEY_FILE = os.path.join(LAUNCHER_DIR, "admin_key.txt")
+
+# Все сборки лежат в одной папке packs:
+#   packs\main      — основные сборки (TerraSouth, EPIC, StrongMine)
+#   packs\personal  — свои сборки игрока
+PACKS_DIR = os.path.join(GAME_DIR, "packs")
+MAIN_PACKS_DIR = os.path.join(PACKS_DIR, "main")
+PERSONAL_PACKS_DIR = os.path.join(PACKS_DIR, "personal")
+# «Мои моды», которые раньше были выключены во всех сборках
+DISABLED_MY_MODS_DIR = os.path.join(MAIN_PACKS_DIR, "disabled_my_mods")
+
+# Что остаётся прямо в .aetherium: общие файлы игры для всех сборок и папка лаунчера.
+# launcher_profiles.json нужен установщику NeoForge именно здесь.
+# my_mods раскладывает split_old_my_mods, а настройки и ключ админа — move_launcher_files
+# (здесь они на случай, если их не удалось перенести: в TerraSouth их уносить нельзя).
+# Всё остальное в .aetherium раньше было сборкой TerraSouth.
+SHARED_ITEMS = {"assets", "libraries", "runtime", "versions", "packs", "launcher", "launcher_profiles.json",
+                "my_mods", "aetherium_settings.json", "admin_key.txt"}
+
+
+def move_launcher_files():
+    # Раньше настройки, ключ админа, лог установки NeoForge и картинки модов лежали
+    # прямо в .aetherium (вперемешку с файлами игры). Теперь — в .aetherium\launcher.
+    # Вызываем до чтения настроек. Занятый файл не беда: перенесём в следующий раз.
+    for name in ("aetherium_settings.json", "admin_key.txt"):
+        old = os.path.join(GAME_DIR, name)
+        new = os.path.join(LAUNCHER_DIR, name)
+        if os.path.exists(old) and not os.path.exists(new):
+            move_into(old, new)
+    old_icons = os.path.join(GAME_DIR, "cache", "mod_icons")
+    if os.path.isdir(old_icons):
+        move_into(old_icons, os.path.join(LAUNCHER_DIR, "mod_icons"))
+    old_log = os.path.join(GAME_DIR, "logs", "neoforge-install.txt")
+    if os.path.exists(old_log):
+        move_into(old_log, os.path.join(LAUNCHER_DIR, "logs", "neoforge-install.txt"))
 
 
 def pack_key(pack):
     # Короткое имя сборки для файла настроек: "main", "epic", "strongmine"
-    return pack["subdir"] or "main"
+    return pack["key"]
+
+
+def move_into(source, target):
+    # Переносим файл или папку source в target. Ничего не перезаписываем:
+    # если в target уже есть папка с таким именем — переносим её содержимое по одному.
+    # Возвращает False, если что-то перенести не вышло (например, файл занят игрой).
+    if not os.path.exists(target):
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        try:
+            os.rename(source, target)   # на одном диске — мгновенно, копий не делает
+            return True
+        except OSError:
+            return False
+    if not (os.path.isdir(source) and os.path.isdir(target)):
+        # Такой файл уже есть на новом месте. Ничего не стираем: старый кладём рядом
+        # с припиской «(старый)», например «options (старый).txt»
+        base, ext = os.path.splitext(target)
+        number = 1
+        spare = base + " (старый)" + ext
+        while os.path.exists(spare):
+            number += 1
+            spare = base + " (старый " + str(number) + ")" + ext
+        try:
+            os.rename(source, spare)
+            return True
+        except OSError:
+            return False
+    all_moved = True
+    for name in os.listdir(source):
+        if not move_into(os.path.join(source, name), os.path.join(target, name)):
+            all_moved = False
+    if all_moved:
+        try:
+            os.rmdir(source)   # старая папка опустела — убираем
+        except OSError:
+            all_moved = False
+    return all_moved
+
+
+def split_old_my_mods():
+    # Раньше «Мои моды» лежали в одной папке .aetherium\my_mods, а галочками выбирали, в какие
+    # сборки они идут. Теперь у каждой сборки своя папка my_mods. Раскладываем: каждый мод
+    # копируем в папки тех сборок, где у него стояла галочка. Мод, выключенный во всех
+    # сборках, — в packs\main\disabled_my_mods (ничего не теряем).
+    # Возвращает False, если что-то не скопировалось.
+    if not os.path.isdir(OLD_MY_MODS_DIR):
+        return True
+    try:
+        for name in os.listdir(OLD_MY_MODS_DIR):
+            source = os.path.join(OLD_MY_MODS_DIR, name)
+            if not os.path.isfile(source):
+                if not move_into(source, os.path.join(DISABLED_MY_MODS_DIR, name)):
+                    return False
+                continue
+            copied = False
+            for pack in PACKS:
+                if name in settings.get("packs", {}).get(pack_key(pack), {}).get("disabled_own", []):
+                    continue   # в этой сборке мод был выключен
+                target = os.path.join(my_mods_dir(pack), name)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if not os.path.exists(target):
+                    shutil.copy2(source, target)
+                copied = True
+            if copied:
+                os.remove(source)
+            elif not move_into(source, os.path.join(DISABLED_MY_MODS_DIR, name)):
+                return False
+        os.rmdir(OLD_MY_MODS_DIR)   # всё разложили — старая папка пустая
+    except OSError:
+        return False
+    return True
+
+
+def move_packs_to_new_place():
+    # Раньше TerraSouth лежал прямо в .aetherium, EPIC и StrongMine — в .aetherium\epic и \strongmine,
+    # свои сборки — в .aetherium\custom. Теперь все сборки в .aetherium\packs.
+    # Переносим один раз. Если что-то занято (игра открыта) — доделаем при следующем запуске.
+    # Возвращает True, если всё лежит по-новому.
+    if settings.get("packs_moved"):
+        return True
+    if not os.path.isdir(GAME_DIR):
+        settings["packs_moved"] = True   # лаунчер запущен впервые — переносить нечего
+        write_settings()
+        return True
+    terrasouth = os.path.join(MAIN_PACKS_DIR, "terrasouth")
+    # Папка mods TerraSouth — первой: если игра открыта, она занята, и мы ничего не трогаем
+    old_mods = os.path.join(GAME_DIR, "mods")
+    if os.path.exists(old_mods) and not move_into(old_mods, os.path.join(terrasouth, "mods")):
+        return False
+    all_moved = True
+    for name in os.listdir(GAME_DIR):
+        source = os.path.join(GAME_DIR, name)
+        if name in SHARED_ITEMS:
+            continue
+        elif name in ("epic", "strongmine"):
+            target = os.path.join(MAIN_PACKS_DIR, name)
+        elif name == "custom":
+            target = PERSONAL_PACKS_DIR
+        else:
+            target = os.path.join(terrasouth, name)
+        if not move_into(source, target):
+            all_moved = False
+    if all_moved:
+        all_moved = split_old_my_mods()
+    if all_moved:
+        settings["packs_moved"] = True
+        write_settings()
+    return all_moved
 
 # «Почтовый ящик»: фоновая работа кладёт сюда сообщения, окно их забирает.
 # Так нужно, потому что менять окно tkinter можно только из главного потока.
@@ -127,8 +276,12 @@ def get_max_ram():
 
 def load_settings():
     # Читаем сохранённые настройки. Если файла ещё нет — значения по умолчанию.
+    path = SETTINGS_FILE
+    old_path = os.path.join(GAME_DIR, "aetherium_settings.json")   # где они лежали до версии 2.1
+    if not os.path.exists(path) and os.path.exists(old_path):
+        path = old_path   # перенести не вышло — читаем со старого места
     try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             settings = json.load(f)
     except (OSError, ValueError):
         settings = {}
@@ -162,7 +315,7 @@ def pack_settings(pack):
 
 def write_settings():
     # Записываем все настройки (словарь settings) в файл
-    os.makedirs(GAME_DIR, exist_ok=True)
+    os.makedirs(LAUNCHER_DIR, exist_ok=True)
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, ensure_ascii=False)
 
@@ -225,7 +378,8 @@ def watch_server():
         if address is None:
             # Адрес сервера берём из сборки на GitHub (modpack.json -> "server")
             try:
-                server = pack_sync.get_modpack().get("server")
+                server = get_modpack(MAIN_PACK).get("server")
+                own_mods.get_banned()   # заодно запоминаем свежий список запрещённых модов
             except Exception:
                 server = None
             if server:
@@ -252,30 +406,53 @@ def install_minecraft(mc_version, callback):
         mll.install.install_minecraft_version(mc_version, GAME_DIR, callback=callback)
 
 
-# Инструкция, если связь оборвалась при скачивании (по-русски и по-китайски — для друга из Китая)
+# Инструкция, если связь оборвалась при скачивании
 NETWORK_HELP = (
     "Связь оборвалась во время скачивания.\n"
     "Так бывает при плохом интернете или если провайдер режет зарубежные серверы (например, в Китае).\n\n"
     "Что сделать:\n"
     "1. Нажми «Играть» ещё раз. Уже скачанное лаунчер заново не качает.\n"
-    "2. Не помогает — включи VPN на время установки. Потом для игры он не нужен.\n\n"
-    "下载时连接中断。\n"
-    "1. 再次点击「Играть」（开始游戏）。已下载的文件不会重新下载。\n"
-    "2. 如果仍然失败，请在安装期间开启 VPN。安装完成后玩游戏不需要 VPN。"
+    "2. Не помогает — включи VPN на время установки. Потом для игры он не нужен."
 )
 
-# Инструкция, если игра упала сразу после запуска. {log} — путь к файлу с причиной
-CRASH_HELP = (
-    "Игра закрылась с ошибкой.\n\n"
-    "Чаще всего это недокачанные файлы игры после обрыва связи.\n"
+# Что сказать игроку, когда игра закрылась с ошибкой (причину ищет crash_check.py).
+# {log} — файл с причиной, {ram} — сколько памяти выставлено, {max_ram} — сколько в компьютере
+CRASH_FILES_HELP = (
+    "Игра закрылась с ошибкой: похоже, файлы игры испорчены или недокачаны\n"
+    "(так бывает после обрыва связи).\n\n"
     "Нажми «Да» — лаунчер удалит файлы установки Minecraft и NeoForge\n"
-    "(моды, миры и настройки останутся). Потом нажми «Играть» — всё скачается заново.\n"
+    "(моды, миры и настройки останутся) и при следующем «Играть» проверит все моды.\n"
+    "Потом нажми «Играть» — всё скачается заново.\n"
     "Если интернет плохой — включи VPN на время установки.\n\n"
-    "Не помогло — пришли админу этот файл:\n{log}\n\n"
-    "游戏异常关闭。通常是网络中断导致游戏文件下载不完整。\n"
-    "点击「Да」（是）：启动器会删除 Minecraft 和 NeoForge 的安装文件（模组、存档和设置会保留）。\n"
-    "然后点击「Играть」（开始游戏）重新下载。网络不好时请开启 VPN。\n"
-    "如果还是不行，请把上面的文件发给管理员。"
+    "Не помогло — пришли админу этот файл:\n{log}"
+)
+CRASH_MEMORY_LOW_HELP = (
+    "Игре не хватило памяти.\n\n"
+    "Открой «Настройки Minecraft» (шестерёнка) и прибавь память этой сборке.\n"
+    "Сейчас выставлено {ram} ГБ, всего в компьютере {max_ram} ГБ.\n"
+    "Оставь Windows хотя бы 3–4 ГБ и закрой лишние программы (браузер и т.п.)."
+)
+CRASH_MEMORY_HIGH_HELP = (
+    "Windows не дала игре столько памяти, сколько выставлено ({ram} ГБ).\n\n"
+    "Открой «Настройки Minecraft» (шестерёнка) и убавь память этой сборке\n"
+    "или закрой лишние программы (браузер и т.п.)."
+)
+CRASH_MOD_HELP = (
+    "Игра закрылась из-за мода.\n\n"
+    "{details}"
+    "Если это твой мод («Мои моды» или своя сборка) — убери его или поставь другую версию.\n"
+    "Если мод из общей сборки — пришли админу файл с причиной:\n{log}"
+)
+CRASH_JAVA_HELP = (
+    "Java упала во время игры. Чаще всего виноват драйвер видеокарты.\n\n"
+    "Обнови драйвер видеокарты (NVIDIA / AMD / Intel) с сайта производителя.\n"
+    "Не помогло — пришли админу этот файл:\n{log}"
+)
+CRASH_UNKNOWN_HELP = (
+    "Игра закрылась с ошибкой. Лаунчер не смог понять причину.\n\n"
+    "{details}"
+    "При следующем «Играть» лаунчер заново проверит все моды.\n"
+    "Не поможет — пришли админу файл с причиной:\n{log}"
 )
 
 
@@ -291,10 +468,7 @@ NEOFORGE_HELP = (
     "Не получилось установить NeoForge.\n\n"
     "Чаще всего это обрыв связи с серверами NeoForge или Mojang.\n"
     "Нажми «Играть» ещё раз. Не помогает — включи VPN на время установки.\n\n"
-    "Не помогло — пришли админу этот файл:\n{log}\n\n"
-    "NeoForge 安装失败。通常是与服务器的连接中断。\n"
-    "请再次点击「Играть」（开始游戏）。如果仍然失败，请在安装期间开启 VPN。\n"
-    "如果还是不行，请把上面的文件发给管理员。"
+    "Не помогло — пришли админу этот файл:\n{log}"
 )
 
 
@@ -302,7 +476,7 @@ def install_neoforge(neoforge_version, java_path, status):
     # Ставим NeoForge. Сначала наш офлайн-установщик с GitHub (GitHub работает почти везде),
     # если его нет или он не сработал — официальный установщик, до 3 попыток
     # (уже скачанные им файлы он второй раз не качает, так что каждая попытка продвигается дальше).
-    log_path = os.path.join(GAME_DIR, "logs", "neoforge-install.txt")   # сюда пишет установщик
+    log_path = os.path.join(LAUNCHER_DIR, "logs", "neoforge-install.txt")   # сюда пишет установщик
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     open(log_path, "wb").close()   # очищаем файл от прошлой установки
     # Установщику нужен файл профилей, как у обычного лаунчера Minecraft
@@ -363,8 +537,13 @@ def remember_admin(is_admin):
 
 
 def pack_game_dir(pack):
-    # Папка игры сборки: у основной — сама .aetherium, у StrongMine — .aetherium\strongmine
-    return os.path.join(GAME_DIR, pack["subdir"]) if pack["subdir"] else GAME_DIR
+    # Папка игры сборки, например .aetherium\packs\main\terrasouth
+    return os.path.join(MAIN_PACKS_DIR, pack["dir"])
+
+
+def my_mods_dir(pack):
+    # Папка «Мои моды» сборки, например .aetherium\packs\main\terrasouth\my_mods
+    return os.path.join(pack_game_dir(pack), "my_mods")
 
 
 def own_mods_allowed():
@@ -372,25 +551,48 @@ def own_mods_allowed():
     return admin_lock.is_admin_key(settings.get("admin_key"))
 
 
-def sync_mods(pack, modpack, callback):
+def get_modpack(pack):
+    # Список модов сборки с GitHub (ходит в интернет — только в фоне).
+    # Заодно запоминаем его копию: по ней окно «Настройки Minecraft» открывается без интернета
+    modpack = pack_sync.get_modpack(pack["folder"], pack["repo"])
+    try:
+        os.makedirs(os.path.join(LAUNCHER_DIR, "modpacks"), exist_ok=True)
+        with open(os.path.join(LAUNCHER_DIR, "modpacks", pack_key(pack) + ".json"), "w", encoding="utf-8") as f:
+            json.dump(modpack, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return modpack
+
+
+def load_modpack_copy(pack):
+    # Копия списка модов сборки с прошлого раза (или None, если её ещё нет)
+    try:
+        with open(os.path.join(LAUNCHER_DIR, "modpacks", pack_key(pack) + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def sync_mods(pack, modpack, callback, full_check=False):
     # Приводим папку mods сборки в порядок: моды сборки + включённые «Мои моды» игрока.
+    # full_check=True — пересчитать отпечатки всех модов (кнопка «Проверить моды»);
+    # при «Играть» файлы, которые не менялись с прошлого раза, заново не читаем — так быстрее.
     # Возвращаем (сколько скачали, сколько удалили, список пропущенных «Моих модов»).
     game_dir = pack_game_dir(pack)
     own_settings = pack_settings(pack)
     # Моды сборки, выключенные в «Настройках Minecraft», не скачиваем (а если уже скачаны — удаляем)
     disabled_files = pack_sync.get_disabled_files(modpack, own_settings["disabled_mods"])
-    # «Мои моды», включённые для этой сборки.
+    # «Мои моды» этой сборки — всё, что лежит в её папке my_mods.
     # Без пароля администратора на этом компьютере свои моды не ставим вовсе.
-    enabled_own = []
-    if own_mods_allowed():
-        enabled_own = [name for name in own_mods.list_own_mods(MY_MODS_DIR)
-                       if name not in own_settings["disabled_own"]]
+    own_dir = my_mods_dir(pack)
+    enabled_own = own_mods.list_own_mods(own_dir) if own_mods_allowed() else []
     # keep — «Мои моды» в папке mods не удаляем как «лишние»
-    downloaded, removed = pack_sync.sync_pack(game_dir, modpack, callback, disabled_files, keep=enabled_own)
+    downloaded, removed = pack_sync.sync_pack(game_dir, modpack, callback, disabled_files, keep=enabled_own,
+                                              full_check=full_check)
     pack_paths = [file["path"] for file in modpack["files"] if file["path"] not in disabled_files]
     # Копируем «Мои моды»; запрещённые и те, что уже есть в сборке, пропускаем
     banned = own_mods.get_banned()
-    skipped = own_mods.install_own_mods(game_dir, MY_MODS_DIR, enabled_own, pack_paths, banned)
+    skipped = own_mods.install_own_mods(game_dir, own_dir, enabled_own, pack_paths, banned)
     # X-ray текстурпаки молча прячем (игроку ничего не сообщаем)
     try:
         xray_check.hide_xray_packs(game_dir, banned)
@@ -405,10 +607,116 @@ def skipped_text(skipped):
             "\n\nВыключи их в «Настройках Minecraft» или убери из папки «Мои моды».")
 
 
-def install_and_run(nickname, password, ram_gb, pack):
-    callback = make_callback()
+def java_for(mc_version):
+    # Java, которую Mojang выбрал для этой версии Minecraft (ставится вместе с игрой)
+    runtime = mll.runtime.get_version_runtime_information(mc_version, GAME_DIR)
+    return mll.runtime.get_executable_path(runtime["name"], GAME_DIR)
+
+
+def is_installed(version_id):
+    return version_id in [v["id"] for v in mll.utils.get_installed_versions(GAME_DIR)]
+
+
+def prepare_main_pack(pack, callback):
+    # Наша сборка (TerraSouth, EPIC, StrongMine): Minecraft, NeoForge и моды с GitHub.
+    # Возвращаем (какую версию запускать, папку игры, размер окна)
     status = callback["setStatus"]
     game_dir = pack_game_dir(pack)   # моды, миры и настройки игры этой сборки
+    status("Проверяю моды " + pack["name"] + "...")
+    modpack = get_modpack(pack)
+    mc_version = modpack["minecraft"]
+    neoforge_version = modpack["neoforge"]
+
+    status("Проверяю Minecraft " + mc_version + "...")
+    install_minecraft(mc_version, callback)
+    java_path = java_for(mc_version)
+
+    # NeoForge ставим, только если этой версии ещё нет (установщик долгий)
+    neoforge = mll.mod_loader.get_mod_loader("neoforge")
+    version_id = neoforge.get_installed_version(mc_version, neoforge_version)
+    if not is_installed(version_id):
+        status("Ставлю NeoForge " + neoforge_version + "...")
+        install_neoforge(neoforge_version, java_path, status)
+
+    # Моды сборки и «Мои моды». Пропущенные свои моды — показываем игроку.
+    # После вылета игры проверяем все моды целиком (вдруг какой-то испорчен)
+    full_check = bool(settings.get("full_check_next"))
+    downloaded, removed, skipped = sync_mods(pack, modpack, callback, full_check=full_check)
+    if full_check:
+        messages.put(("full_check_done",))
+    if skipped:
+        messages.put(("warning", skipped_text(skipped)))
+
+    # Наш сервер — в список «Сетевая игра» (если его там ещё нет).
+    # Если что-то не получилось — не страшно, игра всё равно запустится.
+    if modpack.get("server"):
+        try:
+            server_list.add_server(game_dir, modpack["server"])
+        except Exception:
+            pass
+    return version_id, game_dir, pack_settings(pack)["window_size"]
+
+
+# Загрузчики своих сборок: как их называет minecraft_launcher_lib
+LOADER_IDS = {"NeoForge": "neoforge", "Fabric": "fabric", "Forge": "forge"}
+
+
+def prepare_own_pack(pack, callback):
+    # Своя сборка игрока: выбранная версия Minecraft, загрузчик и моды из её папки.
+    # Возвращаем (какую версию запускать, папку игры, размер окна)
+    status = callback["setStatus"]
+    mc_version = pack["minecraft"]
+    game_dir = own_pack_dir(pack)
+    os.makedirs(os.path.join(game_dir, "mods"), exist_ok=True)
+
+    status("Проверяю Minecraft " + mc_version + "...")
+    install_minecraft(mc_version, callback)
+    java_path = java_for(mc_version)
+
+    version_id = mc_version   # «Без модов» — обычный Minecraft
+    loader_id = LOADER_IDS.get(pack["loader"])
+    if loader_id:
+        loader = mll.mod_loader.get_mod_loader(loader_id)
+        # Версию загрузчика выбираем один раз (самую новую) и запоминаем в сборке,
+        # чтобы при каждом «Играть» не ставить новую и не ломать моды
+        loader_version = pack.get("loader_version")
+        if not loader_version:
+            status("Узнаю версию " + pack["loader"] + "...")
+            if not loader.is_minecraft_version_supported(mc_version):
+                raise RuntimeError(pack["loader"] + " не поддерживает Minecraft " + mc_version +
+                                   ".\nСоздай сборку с другой версией или другим загрузчиком.")
+            loader_version = loader.get_latest_loader_version(mc_version)
+            messages.put(("own_loader_version", pack, loader_version))   # окно запишет в настройки
+        version_id = loader.get_installed_version(mc_version, loader_version)
+        if not is_installed(version_id):
+            status("Ставлю " + pack["loader"] + " " + loader_version + "...")
+            loader.install(mc_version, GAME_DIR, loader_version=loader_version, callback=callback, java=java_path)
+
+    # Запрещённые моды (X-ray и т.п.) и X-ray текстурпаки молча выключаем — как в наших сборках
+    banned = own_mods.get_banned()
+    hide_banned_mods(os.path.join(game_dir, "mods"), banned)
+    try:
+        xray_check.hide_xray_packs(game_dir, banned)
+    except OSError:
+        pass
+    return version_id, game_dir, settings["window_size"]
+
+
+def hide_banned_mods(mods_dir, banned):
+    # Запрещённый мод переименовываем в .jar.disabled — игра его не загрузит
+    for name in os.listdir(mods_dir):
+        path = os.path.join(mods_dir, name)
+        if name.endswith(".jar") and own_mods.is_banned(name, own_mods.read_mod_ids(path), banned):
+            try:
+                os.replace(path, path + ".disabled")
+            except OSError:
+                pass
+
+
+def install_and_run(nickname, password, ram_gb, pack):
+    # pack — наша сборка (из PACKS) или своя сборка игрока (у неё есть "loader")
+    callback = make_callback()
+    status = callback["setStatus"]
 
     try:
         # Сначала проверяем ник и пароль — до долгих скачиваний
@@ -422,37 +730,10 @@ def install_and_run(nickname, password, ram_gb, pack):
         messages.put(("nick", nickname))   # окно запишет этот ник в поле и в настройки
         messages.put(("admin", bool(player.get("admin"))))   # админ ли — для раздела «Мои моды»
 
-        status("Проверяю моды " + pack["name"] + "...")
-        modpack = pack_sync.get_modpack(pack["folder"], pack["repo"])
-        mc_version = modpack["minecraft"]
-        neoforge_version = modpack["neoforge"]
-
-        status("Проверяю Minecraft " + mc_version + "...")
-        install_minecraft(mc_version, callback)
-
-        runtime = mll.runtime.get_version_runtime_information(mc_version, GAME_DIR)
-        java_path = mll.runtime.get_executable_path(runtime["name"], GAME_DIR)
-
-        # NeoForge ставим, только если этой версии ещё нет (установщик долгий)
-        neoforge = mll.mod_loader.get_mod_loader("neoforge")
-        version_id = neoforge.get_installed_version(mc_version, neoforge_version)
-        installed = [v["id"] for v in mll.utils.get_installed_versions(GAME_DIR)]
-        if version_id not in installed:
-            status("Ставлю NeoForge " + neoforge_version + "...")
-            install_neoforge(neoforge_version, java_path, status)
-
-        # Моды сборки и «Мои моды». Пропущенные свои моды — показываем игроку
-        downloaded, removed, skipped = sync_mods(pack, modpack, callback)
-        if skipped:
-            messages.put(("warning", skipped_text(skipped)))
-
-        # Наш сервер — в список «Сетевая игра» (если его там ещё нет).
-        # Если что-то не получилось — не страшно, игра всё равно запустится.
-        if modpack.get("server"):
-            try:
-                server_list.add_server(game_dir, modpack["server"])
-            except Exception:
-                pass
+        if "loader" in pack:
+            version_id, game_dir, window_size = prepare_own_pack(pack, callback)
+        else:
+            version_id, game_dir, window_size = prepare_main_pack(pack, callback)
 
         # Новым игрокам — русский язык в игре (если язык ещё не выбран)
         try:
@@ -462,7 +743,7 @@ def install_and_run(nickname, password, ram_gb, pack):
             pass
 
         # Размер окна игры из «Настроек Minecraft» (в полноэкранном режиме игра его не использует)
-        width, height = game_options.window_size(pack_settings(pack)["window_size"])
+        width, height = game_options.window_size(window_size)
 
         options = {
             "username": nickname,
@@ -486,15 +767,17 @@ def install_and_run(nickname, password, ram_gb, pack):
         # Всё, что пишет игра, сохраняем в файл: если она упадёт, там будет причина
         log_path = os.path.join(game_dir, "logs", "aetherium-launch.txt")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        started = time.time()
         with open(log_path, "wb") as log_file:
             game = subprocess.run(command, cwd=game_dir, stdout=log_file, stderr=subprocess.STDOUT,
                                   creationflags=subprocess.CREATE_NO_WINDOW)
         discord_status.hide(discord)               # игра закрыта — убираем статус
         messages.put(("show",))   # игра закрыта — показываем окно снова
         if game.returncode != 0:
-            # Обычный выход из игры — код 0. Другой код — игра упала
+            # Обычный выход из игры — код 0. Другой код — игра упала: ищем причину
             status("Игра закрылась с ошибкой")
-            messages.put(("crashed", log_path))
+            result = crash_check.analyze(game_dir, log_path, started)
+            messages.put(("crashed", result, ram_gb))
         else:
             status("Игра закрыта")
     except PermissionError as error:
@@ -523,8 +806,8 @@ def check_mods_in_background():
             if pack is not MAIN_PACK and not os.path.isdir(os.path.join(pack_game_dir(pack), "mods")):
                 continue   # в эту сборку ещё не заходили — проверять нечего
             callback["setStatus"]("Проверяю моды " + pack["name"] + "...")
-            modpack = pack_sync.get_modpack(pack["folder"], pack["repo"])
-            pack_downloaded, pack_removed, pack_skipped = sync_mods(pack, modpack, callback)
+            modpack = get_modpack(pack)
+            pack_downloaded, pack_removed, pack_skipped = sync_mods(pack, modpack, callback, full_check=True)
             downloaded += pack_downloaded
             removed += pack_removed
             skipped += pack_skipped
@@ -547,6 +830,8 @@ def check_mods():
     # Пока идёт игра или другая проверка, кнопка «Играть» выключена — тогда не начинаем.
     if str(play_button["state"]) == "disabled":
         messagebox.showinfo("Проверить моды", "Подожди: лаунчер сейчас занят")
+        return
+    if not packs_ready():
         return
     set_busy(True)
     threading.Thread(target=check_mods_in_background, daemon=True).start()
@@ -682,8 +967,9 @@ def open_game_settings():
     body = tk.Frame(dialog, bg=BG)   # сюда рисуем настройки выбранной сборки
     body.pack(fill="x")
 
-    banned = own_mods.get_banned()                    # список запрещённых модов (один раз на окно)
-    own_names = own_mods.list_own_mods(MY_MODS_DIR)   # что лежит в папке «Мои моды»
+    # Список запрещённых модов — запомненный с прошлой проверки (окно не ждёт интернет;
+    # свежий список лаунчер скачивает при «Играть» и при запуске)
+    banned = own_mods.get_saved_banned()
     modpacks = {}   # списки модов сборок с GitHub, чтобы не качать их второй раз
     drafts = {}     # pack_key -> черновик настроек сборки
     shown = {}      # что сейчас на экране: сборка и переменные галочек и списков
@@ -799,14 +1085,13 @@ def open_game_settings():
 
         # 5) Моды сборки, которые можно выключить (список берём из сборки на GitHub)
         add_title("Моды сборки")
+        # Берём список, запомненный при последнем «Играть» или запуске лаунчера:
+        # окно не ждёт интернет и не зависает при плохой связи
         if key not in modpacks:
-            try:
-                modpacks[key] = pack_sync.get_modpack(pack["folder"], pack["repo"])
-            except Exception:
-                modpacks[key] = None   # нет связи или сборку ещё не выложили
+            modpacks[key] = load_modpack_copy(pack)
         shown["optional"] = {}
         if modpacks[key] is None:
-            add_hint("Список недоступен: нет связи с GitHub или сборку ещё не выложили")
+            add_hint("Список появится после первого «Играть» в этой сборке")
         elif not modpacks[key].get("optional"):
             add_hint("В этой сборке нет модов, которые можно выключить")
         else:
@@ -845,19 +1130,22 @@ def open_game_settings():
                       activebackground=ACCENT, activeforeground=WHITE, relief="flat",
                       command=ask_admin_password).pack(anchor="w", padx=20, pady=(6, 0))
             return
+        # У каждой сборки своя папка «Мои моды»: что в ней лежит, то и ставится в эту сборку
+        own_dir = my_mods_dir(pack)
+        own_names = own_mods.list_own_mods(own_dir)
         if not own_names:
-            add_hint("Пока пусто. Положи свои моды (.jar) в папку «Мои моды» — кнопка ниже.")
+            add_hint("Пока пусто. Положи свои моды (.jar) в папку «Мои моды» этой сборки — кнопка ниже.")
         for name in own_names:
-            ids = own_mods.read_mod_ids(os.path.join(MY_MODS_DIR, name))
+            ids = own_mods.read_mod_ids(os.path.join(own_dir, name))
             if own_mods.is_banned(name, ids, banned):
                 continue   # запрещённый мод в списке не показываем вовсе
-            shown["own"][name] = make_check(body, name, name not in draft["disabled_own"])
-        add_hint("Свои моды работают в любой сборке. Если такой мод уже есть в сборке,\n"
+            tk.Label(body, text="•  " + name, font=("Segoe UI", 10), bg=BG, fg=FG).pack(anchor="w", padx=20)
+        add_hint("Эти моды идут только в " + pack["name"] + ". Если такой мод уже есть в сборке,\n"
                  "лаунчер его пропустит.")
 
         def open_my_mods():
-            os.makedirs(MY_MODS_DIR, exist_ok=True)
-            os.startfile(MY_MODS_DIR)
+            os.makedirs(own_dir, exist_ok=True)
+            os.startfile(own_dir)
 
         tk.Button(body, text="Открыть папку «Мои моды»", font=("Segoe UI", 9), bg=TROUGH, fg=FG,
                   activebackground=ACCENT, activeforeground=WHITE, relief="flat",
@@ -911,6 +1199,20 @@ def set_busy(busy):
     own_play_button.config(state=state)
 
 
+def packs_ready():
+    # Сборки ещё не переехали в новую папку (при запуске лаунчера что-то было занято) — пробуем снова
+    try:
+        moved = move_packs_to_new_place()
+    except Exception:
+        moved = False
+    if not moved:
+        messagebox.showwarning("Перенос сборок",
+                               "Лаунчер переносит сборки в новую папку, но часть файлов занята.\n\n"
+                               "Закрой Minecraft (и другие программы, где открыты файлы игры) "
+                               "и попробуй ещё раз.")
+    return moved
+
+
 def on_play(pack=MAIN_PACK):
     # Вызывается при нажатии кнопки «Играть» (pack — какую сборку запускать)
     nickname = nick_entry.get().strip()
@@ -925,9 +1227,14 @@ def on_play(pack=MAIN_PACK):
 
     save_settings(nickname, password, remember_var.get())
 
+    if not packs_ready():
+        return
+
     set_busy(True)   # защита от двойного нажатия
     # Память из «Настроек Minecraft», но не больше, чем есть в компьютере
-    ram_gb = str(min(pack_settings(pack)["ram"], max_ram))   # 6 -> "6" (для строки -Xmx6G)
+    # (у своей сборки память выбирают ползунком в окне «Моды»; не выбирали — общая по умолчанию)
+    ram = pack.get("ram", settings["ram"]) if "loader" in pack else pack_settings(pack)["ram"]
+    ram_gb = str(min(ram, max_ram))   # 6 -> "6" (для строки -Xmx6G)
     # daemon=True — фоновая работа закончится вместе с окном
     threading.Thread(target=install_and_run, args=(nickname, password, ram_gb, pack), daemon=True).start()
 
@@ -965,6 +1272,43 @@ def show_server_status(result):
         players_label.config(text="")
 
 
+def show_crash(result, ram_gb):
+    # Игра закрылась с ошибкой. result — что нашёл crash_check.analyze: причина и файл с подробностями.
+    # Переустановку файлов игры предлагаем, только когда файлы и правда испорчены.
+    kind = result["kind"]
+    report = result["report"]
+    details = ""
+    if result["details"]:
+        details = "Что написала игра:\n" + "\n".join(result["details"]) + "\n\n"
+    title = "Игра закрылась с ошибкой"
+    if kind == "files":
+        if messagebox.askyesno(title, CRASH_FILES_HELP.format(log=report), icon="warning"):
+            repair_install()
+            settings["full_check_next"] = True   # при следующем «Играть» проверить все моды целиком
+            write_settings()
+            status_label.config(text="Файлы установки удалены — нажми «Играть»")
+        return
+    if kind == "memory_low":
+        text = CRASH_MEMORY_LOW_HELP.format(ram=ram_gb, max_ram=max_ram)
+    elif kind == "memory_high":
+        text = CRASH_MEMORY_HIGH_HELP.format(ram=ram_gb)
+    elif kind == "mod":
+        text = CRASH_MOD_HELP.format(details=details, log=report)
+    elif kind == "java":
+        text = CRASH_JAVA_HELP.format(log=report)
+    else:
+        text = CRASH_UNKNOWN_HELP.format(details=details, log=report)
+        settings["full_check_next"] = True   # вдруг испорчен мод — в следующий раз проверим всё
+        write_settings()
+    if kind in ("memory_low", "memory_high"):
+        messagebox.showwarning(title, text)
+    elif messagebox.askyesno(title, text + "\n\nОткрыть файл с причиной?", icon="warning"):
+        try:
+            os.startfile(report)
+        except OSError:
+            pass
+
+
 def check_messages():
     # Каждые 100 мс забираем все сообщения из ящика и обновляем окно
     while True:
@@ -981,9 +1325,11 @@ def check_messages():
         elif kind == "value":
             progress_bar["value"] = message[1]
         elif kind == "hide":
+            radmin_plate.park()   # Radmin — к часам, чтобы его можно было открыть во время игры
             window.withdraw()
         elif kind == "show":
             window.deiconify()
+            radmin_plate.unpark()   # игра закрыта — Radmin снова в плашку
         elif kind == "error":
             window.deiconify()
             status_label.config(text="Ошибка")
@@ -994,16 +1340,22 @@ def check_messages():
             status_label.config(text="Связь оборвалась")
             messagebox.showwarning("Связь оборвалась", NETWORK_HELP + "\n\n(" + message[1][:200] + ")")
         elif kind == "crashed":
-            # Игра закрылась с ошибкой — предлагаем переустановить файлы игры
-            if messagebox.askyesno("Игра закрылась с ошибкой", CRASH_HELP.format(log=message[1]), icon="warning"):
-                repair_install()
-                status_label.config(text="Файлы установки удалены — нажми «Играть»")
+            show_crash(message[1], message[2])
         elif kind == "admin":
             remember_admin(message[1])
+        elif kind == "own_loader_version":
+            # Для своей сборки выбрали версию загрузчика — запоминаем, чтобы дальше была та же
+            message[1]["loader_version"] = message[2]
+            write_settings()
+        elif kind == "full_check_done":
+            settings.pop("full_check_next", None)   # полная проверка модов сделана
+            write_settings()
         elif kind == "warning":
             # Предупреждение (например, пропущенные «Мои моды») — игра всё равно запускается
             messagebox.showwarning("Мои моды", message[1])
         elif kind == "done":
+            if radmin_plate.paused:
+                radmin_plate.unpark()   # на случай, если игра не запустилась из-за ошибки
             set_busy(False)
             progress_bar["value"] = 0
         elif kind == "restart":
@@ -1043,7 +1395,15 @@ window.geometry("672x468")   # широкое окно: слева вход, с�
 window.resizable(False, False)
 window.configure(bg=BG)
 
+try:
+    move_launcher_files()   # настройки и другие файлы лаунчера — в .aetherium\launcher
+except Exception:
+    pass   # не вышло — лаунчер прочитает настройки по-старому в следующий раз
 settings = load_settings()
+try:
+    move_packs_to_new_place()   # один раз переносим сборки в .aetherium\packs
+except Exception:
+    pass   # не вышло — попробуем ещё раз при «Играть»
 
 # Картинки логотипа: в .exe они лежат во временной папке программы (sys._MEIPASS),
 # а при запуске launcher.py — рядом с кодом
@@ -1178,7 +1538,7 @@ def refresh_own_packs(select=None):
 
 def on_own_pack_created(pack):
     own_packs().append(pack)
-    os.makedirs(os.path.join(GAME_DIR, "custom", pack["folder"], "mods"), exist_ok=True)
+    os.makedirs(os.path.join(own_pack_dir(pack), "mods"), exist_ok=True)
     write_settings()
     refresh_own_packs(select=pack)
 
@@ -1208,7 +1568,7 @@ def chosen_own_pack():
 
 
 def own_pack_dir(pack):
-    return os.path.join(GAME_DIR, "custom", pack["folder"])
+    return os.path.join(PERSONAL_PACKS_DIR, pack["folder"])
 
 
 def open_own_mods():
@@ -1217,7 +1577,9 @@ def open_own_mods():
     if pack is None:
         ask_new_pack()
         return
-    mod_manager.open_mod_manager(window, pack, own_pack_dir(pack))
+    # Ползунок памяти на вкладке «Установленные» пишет выбор в сборку (pack["ram"]) — сохраняем настройки
+    mod_manager.open_mod_manager(window, pack, own_pack_dir(pack), max_ram=max_ram, default_ram=settings["ram"],
+                                 on_ram_change=write_settings)
 
 
 def delete_own_pack():
@@ -1229,9 +1591,9 @@ def delete_own_pack():
         return
     own_packs().remove(pack)
     write_settings()
-    # Удаляем папку, только если она лежит прямо внутри custom — чтобы не стереть лишнего
+    # Удаляем папку, только если она лежит прямо внутри packs\personal — чтобы не стереть лишнего
     folder = os.path.abspath(own_pack_dir(pack))
-    if os.path.dirname(folder) == os.path.abspath(os.path.join(GAME_DIR, "custom")):
+    if os.path.dirname(folder) == os.path.abspath(PERSONAL_PACKS_DIR):
         shutil.rmtree(folder, ignore_errors=True)
     refresh_own_packs()
 
@@ -1254,12 +1616,12 @@ own_pack_box.bind("<Button-3>", lambda event: chosen_own_pack() and own_pack_men
 
 
 def on_own_play():
-    if own_pack_var.get() == custom_packs.NEW_PACK_ITEM:
+    # Зелёная «Играть» слева: запускаем выбранную свою сборку
+    pack = chosen_own_pack()
+    if pack is None:
         ask_new_pack()
         return
-    # ТЕСТОВАЯ ВЕРСИЯ: запуск своей сборки сделаем следующим шагом вместе с менеджером модов
-    messagebox.showinfo("Своя сборка", "Это тестовая версия: запуск своей сборки\n"
-                                       "и менеджер модов сделаю следующим шагом.")
+    on_play(pack)
 
 
 own_play_button = tk.Button(window, text="Играть", font=("Segoe UI", 12, "bold"),
@@ -1299,11 +1661,14 @@ def toggle_beta():
 # «Бета-режим», «Зарегистрироваться». Выключение модов теперь в «Настройках Minecraft».
 def read_admin_key():
     # Ключ администратора с этого компьютера (или None, если его не загружали)
-    try:
-        with open(ADMIN_KEY_FILE, "r", encoding="utf-8") as f:
-            return f.read().strip() or None
-    except OSError:
-        return None
+    # (до версии 2.1 ключ лежал прямо в .aetherium — если перенести не вышло, читаем оттуда)
+    for path in (ADMIN_KEY_FILE, os.path.join(GAME_DIR, "admin_key.txt")):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read().strip() or None
+        except OSError:
+            pass
+    return None
 
 
 def open_admin():
@@ -1365,7 +1730,7 @@ def load_admin_key():
     if bad:
         messagebox.showerror("Ключ администратора", "Этот ключ не подходит: он не может менять\n" + "\n".join(bad))
         return None
-    os.makedirs(GAME_DIR, exist_ok=True)
+    os.makedirs(LAUNCHER_DIR, exist_ok=True)
     with open(ADMIN_KEY_FILE, "w", encoding="utf-8") as f:
         f.write(token)
     messagebox.showinfo("Ключ администратора", "Ключ сохранён. Больше выбирать его не нужно.")
@@ -1385,7 +1750,7 @@ settings_menu.add_command(label="Проверить моды", command=check_mod
 settings_menu.add_command(label="Расположение папки", command=open_game_folder)
 # Бета-режим: галочка в меню. Включаешь — под «Играть» появляется кнопка сборки StrongMine
 beta_var = tk.BooleanVar(value=settings["beta"])
-settings_menu.add_checkbutton(label="Бета-режим (StrongMine)", variable=beta_var, command=toggle_beta)
+settings_menu.add_checkbutton(label="Бета-режим", variable=beta_var, command=toggle_beta)
 settings_menu.add_separator()   # тонкая черта — отделяет аккаунт от настроек игры
 settings_menu.add_command(label="Зарегистрироваться", command=open_register)
 # «Админ-панель» добавляется в меню только админам — см. show_settings_menu
@@ -1443,18 +1808,20 @@ status_label.place(x=336, y=430, anchor="center")
 
 # Плашка Radmin: находим окно Radmin (если не запущен — запускаем) и держим его в рамке
 radmin_plate = radmin_embed.RadminPlate(radmin_frame)
-radmin_started = [False]   # запускали ли мы Radmin сами (чтобы не запускать его снова и снова)
 
 
 def keep_radmin_plate():
     # Раз в полсекунды проверяем, что плашка Radmin на месте
+    # (если Radmin закрыт или спрятан у часов, radmin_plate сам попросит его открыться)
     try:
         was_detached = radmin_plate.detached
-        if not radmin_plate.keep() and not radmin_started[0]:
-            radmin_started[0] = True
-            radmin_embed.start_radmin()
+        radmin_plate.keep()
         if was_detached != radmin_plate.detached:
             update_radmin_button()   # окно Radmin закрыли — оно снова в плашке
+        if radmin_plate.gave_up:
+            radmin_info.config(text="Не получилось показать Radmin здесь.\nОткрой его значком у часов.")
+        elif not radmin_plate.detached and radmin_info.cget("text").startswith("Не получилось"):
+            radmin_info.config(text="Запускаю Radmin VPN...")
     except Exception:
         pass   # что-то пошло не так с окном Radmin — лаунчер работает и без плашки
     window.after(500, keep_radmin_plate)

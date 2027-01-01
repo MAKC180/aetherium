@@ -1,6 +1,7 @@
 # pack_sync.py — шаг 3: приводим папку игры в точное соответствие со сборкой на GitHub.
 
 import os
+import json
 import time
 import hashlib
 import threading
@@ -96,10 +97,10 @@ def download_file(base_url, rel_path, local_path, url=None, on_bytes=do_nothing)
                 got = 0
                 started = time.monotonic()
                 for chunk in response.iter_content(64 * 1024):
+                    on_bytes(len(chunk))   # сначала сообщаем: если скачивание остановлено, тут выйдем
                     f.write(chunk)
                     done += len(chunk)
                     got += len(chunk)
-                    on_bytes(len(chunk))
                     # У части игроков GitHub отдаёт некоторые соединения в сотню раз медленнее
                     # остальных. Такое бросаем и открываем новое — с того же места.
                     spent = time.monotonic() - started
@@ -132,13 +133,56 @@ def get_disabled_files(modpack, disabled_names):
     return disabled_files
 
 
-def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
+HASHES_FILE = ".aetherium_sha1.json"   # в папке сборки: запомненные «отпечатки» файлов
+
+
+class Stopped(Exception):
+    # Скачивание остановлено, потому что другой файл уже не скачался
+    pass
+
+
+class HashCache:
+    # Считать «отпечаток» (sha1) каждого мода при каждом «Играть» — долго: это чтение
+    # сотен мегабайт с диска. Поэтому запоминаем: файл такого размера и с такой датой
+    # изменения имеет такой отпечаток. Если размер и дата те же — файл не трогали,
+    # и отпечаток берём из памяти. Файл изменился (или его заменили) — считаем заново.
+
+    def __init__(self, game_dir):
+        self.path = os.path.join(game_dir, HASHES_FILE)
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.data = json.load(f)   # {"mods/jei.jar": [размер, дата, отпечаток]}
+        except (OSError, ValueError):
+            self.data = {}
+
+    def sha1(self, game_dir, rel_path, full_check=False):
+        # Отпечаток файла. full_check=True — всегда считаем заново (кнопка «Проверить моды»)
+        local_path = os.path.join(game_dir, rel_path)
+        info = os.stat(local_path)
+        saved = self.data.get(rel_path)
+        if not full_check and saved and saved[0] == info.st_size and saved[1] == info.st_mtime_ns:
+            return saved[2]
+        value = sha1_of_file(local_path)
+        self.data[rel_path] = [info.st_size, info.st_mtime_ns, value]
+        return value
+
+    def save(self):
+        try:
+            data = dict(self.data)   # копия: помощники-скачиватели могут ещё дописывать
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        except Exception:
+            pass   # не записалось — в следующий раз просто посчитаем заново
+
+
+def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=(), full_check=False):
     # callback — словарь функций, как у minecraft_launcher_lib:
     #   "setStatus"   — сообщить текст («Скачиваю ...»)
     #   "setMax"      — сколько всего шагов (для полоски загрузки)
     #   "setProgress" — сколько шагов уже сделано
     # disabled_files — моды, которые игрок выключил: их не качаем, а если есть — удаляем
     # keep — имена файлов «Моих модов» игрока: их в папке mods не трогаем
+    # full_check — пересчитать отпечатки всех файлов, а не брать запомненные
     status = callback.get("setStatus", do_nothing)
     set_max = callback.get("setMax", do_nothing)
     set_progress = callback.get("setProgress", do_nothing)
@@ -146,13 +190,20 @@ def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
     files = [file for file in modpack["files"] if file["path"] not in disabled_files]
     set_max(len(files))
     status("Проверяю моды")
+    hashes = HashCache(game_dir)
+    try:
+        return sync_files(game_dir, modpack, files, hashes, full_check, keep, status, set_max, set_progress)
+    finally:
+        hashes.save()
 
+
+def sync_files(game_dir, modpack, files, hashes, full_check, keep, status, set_max, set_progress):
     # 1) Находим файлы, которых нет или которые изменились
     to_download = []
     for number, file in enumerate(files, start=1):
         set_progress(number)
         local_path = os.path.join(game_dir, file["path"])
-        if os.path.exists(local_path) and sha1_of_file(local_path) == file["sha1"]:
+        if os.path.exists(local_path) and hashes.sha1(game_dir, file["path"], full_check) == file["sha1"]:
             continue   # файл уже такой, как нужно — пропускаем
         to_download.append(file)
 
@@ -165,6 +216,8 @@ def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
         with lock:
             received[0] += count
 
+    stop = threading.Event()   # поднимаем, если какой-то файл не скачался: остальным пора бросать
+
     def download_one(file):
         local_path = os.path.join(game_dir, file["path"])
         # До 3 попыток: иногда интернет или GitHub отдают файл с ошибкой
@@ -172,12 +225,14 @@ def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
             got = [0]   # сколько пришло за эту попытку
 
             def on_bytes(count):
+                if stop.is_set():
+                    raise Stopped()   # другой файл уже не скачался — не тратим время
                 got[0] += count
                 add_bytes(count)
 
             try:
                 download_file(modpack["base_url"], file["path"], local_path, file.get("url"), on_bytes)
-                if sha1_of_file(local_path) == file["sha1"]:
+                if hashes.sha1(game_dir, file["path"], True) == file["sha1"]:
                     return file   # файл правильный — готово
             except requests.RequestException:
                 pass              # ошибка сети — просто пробуем ещё раз
@@ -191,7 +246,8 @@ def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
         set_max(total)
         status(f"Скачиваю моды: 0 из {len(to_download)}")
         # pool — «бригада» из нескольких помощников, каждый качает свой файл
-        with ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS) as pool:
+        pool = ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS)
+        try:
             waiting = {pool.submit(download_one, file) for file in to_download}
             done = 0
             started = time.monotonic()
@@ -217,14 +273,24 @@ def sync_pack(game_dir, modpack, callback, disabled_files=(), keep=()):
                         text += " · жду сеть"
                 set_progress(got)
                 status(text)
+        except BaseException:
+            # Какой-то файл не скачался: говорим остальным помощникам бросать работу
+            # и сразу показываем ошибку игроку (не ждём, пока докачается всё остальное)
+            stop.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
 
     # 3) Удаляем из mods моды, которых больше нет в сборке
-    #    (папку config не чистим: моды сами создают там свои файлы)
+    #    (папку config не чистим: моды сами создают там свои файлы).
+    #    Папки внутри mods не трогаем: некоторые моды хранят там свои файлы.
     needed = set(file["path"] for file in files)
     mods_dir = os.path.join(game_dir, "mods")
     removed = 0
     if os.path.isdir(mods_dir):
         for name in os.listdir(mods_dir):
+            if os.path.isdir(os.path.join(mods_dir, name)):
+                continue
             if "mods/" + name not in needed and name not in keep:
                 status("Удаляю лишний мод " + name)
                 os.remove(os.path.join(mods_dir, name))

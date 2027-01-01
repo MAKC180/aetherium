@@ -1,5 +1,6 @@
 # own_mods.py — «Мои моды»: моды, которые игрок поставил сам.
-# Игрок кладёт их в папку %APPDATA%\.aetherium\my_mods. При нажатии «Играть» лаунчер
+# Игрок кладёт их в папку my_mods своей сборки (например .aetherium\packs\main\terrasouth\my_mods).
+# При нажатии «Играть» лаунчер
 # копирует их в папку mods сборки, но пропускает:
 #   - запрещённые моды (список banned_mods.json в репозитории aetherium-pack — его ведёт хозяин).
 #     Про них игроку ничего не сообщаем: мод просто молча не появляется в игре;
@@ -7,6 +8,7 @@
 
 import os
 import re
+import json
 import shutil
 import filecmp
 import zipfile
@@ -50,13 +52,34 @@ def read_mod_ids(jar_path):
     return ids
 
 
+# Последний скачанный список запоминаем в файле — чтобы окна лаунчера не ждали интернет
+BANNED_CACHE = os.path.join(os.environ.get("APPDATA", ""), ".aetherium", "launcher", "banned_mods.json")
+
+
 def get_banned():
-    # Список запрещённых модов с GitHub: "ids" — ID модов, "words" — слова в имени файла
+    # Список запрещённых модов с GitHub: "ids" — ID модов, "words" — слова в имени файла.
+    # Ходит в интернет (до 15 секунд) — вызывать только в фоне.
     try:
         response = requests.get(BANNED_URL, timeout=15)
         response.raise_for_status()
-        return response.json()
+        banned = response.json()
     except (requests.RequestException, ValueError):
+        return get_saved_banned()
+    try:
+        os.makedirs(os.path.dirname(BANNED_CACHE), exist_ok=True)
+        with open(BANNED_CACHE, "w", encoding="utf-8") as f:
+            json.dump(banned, f)
+    except OSError:
+        pass
+    return banned
+
+
+def get_saved_banned():
+    # Список, скачанный в прошлый раз (без интернета — мгновенно). Нет его — список по умолчанию
+    try:
+        with open(BANNED_CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
         return DEFAULT_BANNED
 
 
