@@ -21,7 +21,7 @@ MIN_RAM = 2   # меньше 2 ГБ Minecraft точно не запуститс
 
 API = "https://api.modrinth.com/v2"
 HEADERS = {"User-Agent": "Aetherium-launcher/1.0"}   # Modrinth просит, чтобы программа себя называла
-LOADER_IDS = {"NeoForge": "neoforge", "Fabric": "fabric", "Forge": "forge"}
+LOADER_IDS = {"NeoForge": "neoforge", "Fabric": "fabric", "Forge": "forge", "Quilt": "quilt"}
 MANIFEST = "aetherium_mods.json"   # в папке сборки: какой файл — какой мод с Modrinth
 
 
@@ -185,7 +185,8 @@ def base_name(file_name):
 
 
 def make_ram_row(parent, pack, max_ram, default_ram, on_change):
-    # «Память: [ползунок] 6 ГБ» — сколько памяти дать игре в этой сборке.
+    # «Память: [ползунок] 6 ГБ» — сколько памяти дать игре в этой сборке
+    # (стоит в окне «Управление сборками», custom_packs.py).
     # Значение сразу пишем в сборку (pack["ram"]) и зовём on_change — лаунчер сохранит настройки.
     row = tk.Frame(parent, bg=BG)
     tk.Label(row, text="Память:", font=("Segoe UI", 10), bg=BG, fg=FG).pack(side="left")
@@ -215,10 +216,8 @@ def make_ram_row(parent, pack, max_ram, default_ram, on_change):
     return row
 
 
-def open_mod_manager(parent, pack, pack_dir, max_ram=16, default_ram=6, on_ram_change=lambda: None):
-    # Окно «Моды — <название сборки>».
-    # max_ram — сколько памяти в компьютере; default_ram — память, если в сборке её ещё не выбирали;
-    # on_ram_change — вызываем, когда игрок подвинул ползунок памяти (лаунчер сохранит настройки)
+def open_mod_manager(parent, pack, pack_dir):
+    # Окно «Моды — <название сборки>». Память сборки выбирают в окне «Управление сборками»
     setup_styles()
     mods = PackMods(pack_dir, pack["minecraft"], pack["loader"])
 
@@ -237,8 +236,7 @@ def open_mod_manager(parent, pack, pack_dir, max_ram=16, default_ram=6, on_ram_c
     status = StatusBar(window)
     if mods.loader is None:
         tk.Label(window, text="Эта сборка без загрузчика модов — моды в неё поставить нельзя.",
-                 font=("Segoe UI", 11), bg=BG, fg=MUTED).pack(pady=(40, 16))
-        make_ram_row(window, pack, max_ram, default_ram, on_ram_change).pack()
+                 font=("Segoe UI", 11), bg=BG, fg=MUTED).pack(pady=40)
         return
 
     notebook = ttk.Notebook(window, style="Admin.TNotebook")
@@ -267,7 +265,6 @@ def open_mod_manager(parent, pack, pack_dir, max_ram=16, default_ram=6, on_ram_c
     bar.pack(fill="x", padx=16, pady=(10, 8))
     count_label = tk.Label(bar, text="", font=("Segoe UI", 10), bg=BG, fg=MUTED)
     count_label.pack(side="left")
-    make_ram_row(bar, pack, max_ram, default_ram, on_ram_change).pack(side="right")
     table_frame, table = make_table(installed_tab, [("name", "Мод", 420, True), ("on", "Включён", 90, False),
                                                     ("size", "Размер", 90, False)])
     add_icon_column(table)

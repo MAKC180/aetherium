@@ -38,9 +38,15 @@ import radmin_embed  # плашка Radmin VPN внутри окна лаунч�
 import custom_packs  # «Свои сборки» (тестовая версия)
 import mod_manager   # менеджер модов своей сборки (поиск на Modrinth)
 import crash_check   # почему закрылась игра (лог и отчёт о вылете)
+import dark_ui       # тёмная шапка окон, тёмные окна сообщений, полоска с процентами
+import tray_icon     # лиса у часов, пока идёт игра
+import pack_share    # поделиться своей сборкой по коду, добавить сборку из файла .mrpack / .zip
+import skins         # скины игроков (вместе с модом Aetherium Skins)
+import skin_window   # окно «Мой скин»
+from PIL import ImageTk   # картинки скинов в окне
 
 # ---------- Настройки ----------
-LAUNCHER_VERSION = "2.1"
+LAUNCHER_VERSION = "2.2"
 
 # Запустили скачанный файл (не из папки установки)? Тогда ставим лаунчер,
 # делаем ярлыки, открываем установленную копию — а сами сразу закрываемся.
@@ -92,6 +98,7 @@ PACKS = [MAIN_PACK, EPIC_PACK, STRONGMINE_PACK]   # все сборки — дл
 # «Мои моды»: у каждой сборки своя папка my_mods (см. my_mods_dir). Что лежит в ней —
 # лаунчер добавляет в эту сборку.
 OLD_MY_MODS_DIR = os.path.join(GAME_DIR, "my_mods")   # раньше одна папка на все сборки
+SKINS_MOD_CACHE = os.path.join(LAUNCHER_DIR, "skins_mod")   # скачанный мод скинов (его кладём в сборки)
 # Ключ администратора (меняет сборки на GitHub) — лежит только у админов
 ADMIN_KEY_FILE = os.path.join(LAUNCHER_DIR, "admin_key.txt")
 
@@ -337,13 +344,36 @@ def offline_uuid(name):
 
 # ---------- Фоновая работа ----------
 
+class StoppedByPlayer(Exception):
+    # Игрок нажал «Остановить» — фоновая работа выходит при следующем шаге
+    pass
+
+
+stop_requested = threading.Event()   # поднимает кнопка «Остановить»
+
+
+def check_stop():
+    if stop_requested.is_set():
+        raise StoppedByPlayer()
+
+
 def make_callback():
-    # Эти функции не трогают окно напрямую — только кладут сообщения в ящик
-    return {
-        "setStatus": lambda text: messages.put(("status", text)),
-        "setMax": lambda maximum: messages.put(("max", maximum)),
-        "setProgress": lambda value: messages.put(("value", value)),
-    }
+    # Эти функции не трогают окно напрямую — только кладут сообщения в ящик.
+    # Заодно на каждом шаге проверяем, не нажали ли «Остановить»: скачивание Minecraft и модов
+    # сообщает о каждом файле, поэтому останавливается почти сразу.
+    def status(text):
+        check_stop()
+        messages.put(("status", text))
+
+    def set_max(maximum):
+        check_stop()
+        messages.put(("max", maximum))
+
+    def set_progress(value):
+        check_stop()
+        messages.put(("value", value))
+
+    return {"setStatus": status, "setMax": set_max, "setProgress": set_progress}
 
 
 def check_launcher_update():
@@ -374,7 +404,15 @@ def watch_server():
     # Работает в фоне всё время, пока открыт лаунчер:
     # раз в 30 секунд узнаёт статус сервера и кладёт его в «почтовый ящик».
     address = None
+    rounds = 0
     while True:
+        # Раз в 5 минут (каждый 10-й круг) — объявление от админа
+        if rounds % 10 == 0:
+            try:
+                messages.put(("announcement", accounts.get_announcement()))
+            except Exception:
+                pass   # нет связи — оставляем то, что уже показано
+        rounds += 1
         if address is None:
             # Адрес сервера берём из сборки на GitHub (modpack.json -> "server")
             try:
@@ -586,8 +624,15 @@ def sync_mods(pack, modpack, callback, full_check=False):
     # Без пароля администратора на этом компьютере свои моды не ставим вовсе.
     own_dir = my_mods_dir(pack)
     enabled_own = own_mods.list_own_mods(own_dir) if own_mods_allowed() else []
-    # keep — «Мои моды» в папке mods не удаляем как «лишние»
-    downloaded, removed = pack_sync.sync_pack(game_dir, modpack, callback, disabled_files, keep=enabled_own,
+    keep = list(enabled_own)
+    # Мод скинов: лаунчер кладёт его в каждую сборку, пока в «Настройках Minecraft» стоит галочка.
+    # Галочку сняли — мод не в keep, и проверка сборки уберёт его как лишний
+    if own_settings.get("skins_mod", True):
+        jar = skins.mod_file(SKINS_MOD_CACHE)
+        if jar:
+            keep.append(skins.put_mod(os.path.join(game_dir, "mods"), jar))
+    # keep — «Мои моды» и мод скинов в папке mods не удаляем как «лишние»
+    downloaded, removed = pack_sync.sync_pack(game_dir, modpack, callback, disabled_files, keep=keep,
                                               full_check=full_check)
     pack_paths = [file["path"] for file in modpack["files"] if file["path"] not in disabled_files]
     # Копируем «Мои моды»; запрещённые и те, что уже есть в сборке, пропускаем
@@ -658,7 +703,7 @@ def prepare_main_pack(pack, callback):
 
 
 # Загрузчики своих сборок: как их называет minecraft_launcher_lib
-LOADER_IDS = {"NeoForge": "neoforge", "Fabric": "fabric", "Forge": "forge"}
+LOADER_IDS = {"NeoForge": "neoforge", "Fabric": "fabric", "Forge": "forge", "Quilt": "quilt"}
 
 
 def prepare_own_pack(pack, callback):
@@ -692,6 +737,19 @@ def prepare_own_pack(pack, callback):
             status("Ставлю " + pack["loader"] + " " + loader_version + "...")
             loader.install(mc_version, GAME_DIR, loader_version=loader_version, callback=callback, java=java_path)
 
+    # Мод скинов (он для NeoForge 1.21.1): кладём в сборку один раз, дальше это обычный мод —
+    # его можно выключить или удалить в окне «Моды», и сам он больше не появится.
+    # Пока он включён — обновляем до новой версии
+    if pack["loader"] == "NeoForge" and mc_version == "1.21.1":
+        mods_dir = os.path.join(game_dir, "mods")
+        enabled = any(n.startswith(skins.MOD_PREFIX) and n.endswith(".jar") for n in os.listdir(mods_dir))
+        if not pack.get("skins_mod_added") or enabled:
+            jar = skins.mod_file(SKINS_MOD_CACHE)
+            if jar:
+                skins.put_mod(mods_dir, jar)
+                if not pack.get("skins_mod_added"):
+                    messages.put(("call", mark_skins_mod_added, pack))
+
     # Запрещённые моды (X-ray и т.п.) и X-ray текстурпаки молча выключаем — как в наших сборках
     banned = own_mods.get_banned()
     hide_banned_mods(os.path.join(game_dir, "mods"), banned)
@@ -700,6 +758,12 @@ def prepare_own_pack(pack, callback):
     except OSError:
         pass
     return version_id, game_dir, settings["window_size"]
+
+
+def mark_skins_mod_added(pack):
+    # Своей сборке мод скинов уже положили — больше сами не кладём (игрок мог его удалить)
+    pack["skins_mod_added"] = True
+    write_settings()
 
 
 def hide_banned_mods(mods_dir, banned):
@@ -711,6 +775,32 @@ def hide_banned_mods(mods_dir, banned):
                 os.replace(path, path + ".disabled")
             except OSError:
                 pass
+
+
+def played_text(seconds):
+    # 50 -> "меньше минуты", 600 -> "10 мин", 5000 -> "1 ч 23 мин"
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "меньше минуты"
+    if minutes < 60:
+        return str(minutes) + " мин"
+    return "{} ч {} мин".format(minutes // 60, minutes % 60)
+
+
+def playtime_of(pack):
+    # Сколько секунд всего наиграно в сборке (своя сборка хранит это в себе, наши — в настройках)
+    if "loader" in pack:
+        return pack.get("playtime", 0)
+    return settings.get("playtime", {}).get(pack_key(pack), 0)
+
+
+def add_playtime(pack, seconds):
+    if "loader" in pack:
+        pack["playtime"] = pack.get("playtime", 0) + seconds
+    else:
+        times = settings.setdefault("playtime", {})
+        times[pack_key(pack)] = times.get(pack_key(pack), 0) + seconds
+    write_settings()
 
 
 def install_and_run(nickname, password, ram_gb, pack):
@@ -773,13 +863,18 @@ def install_and_run(nickname, password, ram_gb, pack):
                                   creationflags=subprocess.CREATE_NO_WINDOW)
         discord_status.hide(discord)               # игра закрыта — убираем статус
         messages.put(("show",))   # игра закрыта — показываем окно снова
+        messages.put(("played", pack, time.time() - started))   # время в игре — для счётчика часов
         if game.returncode != 0:
             # Обычный выход из игры — код 0. Другой код — игра упала: ищем причину
-            status("Игра закрылась с ошибкой")
+            # (после игры пишем в ящик напрямую: «Остановить» тут уже ни при чём)
+            messages.put(("status", "Игра закрылась с ошибкой"))
             result = crash_check.analyze(game_dir, log_path, started)
             messages.put(("crashed", result, ram_gb))
         else:
-            status("Игра закрыта")
+            messages.put(("status", "Игра закрыта · сыграно " + played_text(time.time() - started) +
+                          " · всего " + played_text(playtime_of(pack) + time.time() - started)))
+    except StoppedByPlayer:
+        messages.put(("status", "Остановлено"))
     except PermissionError as error:
         # Windows не дала изменить файл: он занят (игра ещё работает) или его держит антивирус
         messages.put(("error", "Windows не даёт изменить файл игры:\n" + str(error.filename) +
@@ -817,6 +912,8 @@ def check_mods_in_background():
             callback["setStatus"]("Моды в порядке — ничего менять не нужно")
         else:
             callback["setStatus"]("Готово: скачано {}, удалено {}".format(downloaded, removed))
+    except StoppedByPlayer:
+        messages.put(("status", "Остановлено"))
     except PermissionError as error:
         messages.put(("error", "Windows не даёт изменить файл:\n" + str(error.filename) +
                       "\n\nСкорее всего, Minecraft ещё работает — закрой игру и попробуй снова."))
@@ -834,6 +931,8 @@ def check_mods():
     if not packs_ready():
         return
     set_busy(True)
+    stop_requested.clear()
+    show_stop_button(True)
     threading.Thread(target=check_mods_in_background, daemon=True).start()
 
 
@@ -984,7 +1083,8 @@ def open_game_settings():
                 "window_size": own_settings["window_size"],
                 "ram": min(own_settings["ram"], max_ram),
                 "disabled_mods": list(own_settings["disabled_mods"]),
-                "disabled_own": list(own_settings["disabled_own"])}
+                "disabled_own": list(own_settings["disabled_own"]),
+                "skins_mod": own_settings.get("skins_mod", True)}
 
     def remember_shown():
         # Переписываем то, что сейчас на экране, в черновик этой сборки
@@ -997,6 +1097,7 @@ def open_game_settings():
         if language in game_options.LANGUAGES:   # язык не из нашего списка оставляем как был
             draft["lang"] = game_options.LANGUAGES[language]
         draft["ram"] = int(shown["ram"].get())
+        draft["skins_mod"] = shown["skins_mod"].get()
         # Галочки модов: снята — мод в списке выключенных, стоит — убираем из списка
         for list_name, checks in (("disabled_mods", shown["optional"]), ("disabled_own", shown["own"])):
             for name, var in checks.items():
@@ -1090,15 +1191,15 @@ def open_game_settings():
         if key not in modpacks:
             modpacks[key] = load_modpack_copy(pack)
         shown["optional"] = {}
-        if modpacks[key] is None:
-            add_hint("Список появится после первого «Играть» в этой сборке")
-        elif not modpacks[key].get("optional"):
-            add_hint("В этой сборке нет модов, которые можно выключить")
-        else:
-            for entry in modpacks[key]["optional"]:
+        # Мод скинов лаунчер кладёт в каждую сборку сам (его нет в списке сборки на GitHub)
+        shown["skins_mod"] = make_check(body, "Скины Aetherium (видеть скины игроков)", draft["skins_mod"])
+        if modpacks[key] is not None:
+            for entry in modpacks[key].get("optional", []):
                 name = entry["name"]
                 shown["optional"][name] = make_check(body, name, name not in draft["disabled_mods"])
-            add_hint("Сними галочку, чтобы выключить мод. На сервер и других игроков это не влияет.")
+        add_hint("Сними галочку, чтобы выключить мод. На сервер и других игроков это не влияет.")
+        if modpacks[key] is None:
+            add_hint("Остальные моды сборки появятся здесь после первого «Играть» в ней.")
 
         # 6) «Мои моды» — моды, которые игрок положил в свою папку.
         #    Обычные игроки этот раздел не видят вовсе: только админы
@@ -1168,6 +1269,7 @@ def open_game_settings():
                 own_settings["ram"] = draft["ram"]
                 own_settings["window_size"] = draft["window_size"]
                 own_settings["disabled_mods"] = draft["disabled_mods"]
+                own_settings["skins_mod"] = draft["skins_mod"]
                 own_settings["disabled_own"] = draft["disabled_own"]
                 game_dir = pack_game_dir(pack)
                 os.makedirs(game_dir, exist_ok=True)
@@ -1231,6 +1333,8 @@ def on_play(pack=MAIN_PACK):
         return
 
     set_busy(True)   # защита от двойного нажатия
+    stop_requested.clear()
+    show_stop_button(True)   # пока проверяем и качаем — можно остановить
     # Память из «Настроек Minecraft», но не больше, чем есть в компьютере
     # (у своей сборки память выбирают ползунком в окне «Моды»; не выбирали — общая по умолчанию)
     ram = pack.get("ram", settings["ram"]) if "loader" in pack else pack_settings(pack)["ram"]
@@ -1254,6 +1358,7 @@ def on_window_close():
     except OSError:
         pass   # не получилось записать файл — всё равно закрываем
     radmin_plate.release()   # отдаём окно Radmin обратно — он продолжит работать сам
+    tray.hide()              # убираем лису у часов, если она там
     window.destroy()
 
 
@@ -1325,9 +1430,15 @@ def check_messages():
         elif kind == "value":
             progress_bar["value"] = message[1]
         elif kind == "hide":
-            radmin_plate.park()   # Radmin — к часам, чтобы его можно было открыть во время игры
+            show_stop_button(False)   # игра запускается — останавливать уже нечего
+            radmin_plate.park()   # Radmin — на панель задач, чтобы его можно было открыть во время игры
             window.withdraw()
+            tray.show("Aetherium — идёт игра")   # лиса у часов: клик — показать лаунчер
+        elif kind == "tray_show":
+            window.deiconify()   # клик по лисе у часов во время игры
+            window.lift()
         elif kind == "show":
+            tray.hide()
             window.deiconify()
             radmin_plate.unpark()   # игра закрыта — Radmin снова в плашку
         elif kind == "error":
@@ -1343,6 +1454,12 @@ def check_messages():
             show_crash(message[1], message[2])
         elif kind == "admin":
             remember_admin(message[1])
+        elif kind == "call":
+            message[1](*message[2:])   # фоновая работа просит сделать что-то в окне (в главном потоке)
+        elif kind == "announcement":
+            show_announcement(message[1])
+        elif kind == "played":
+            add_playtime(message[1], message[2])   # прибавляем время этой игры к счётчику сборки
         elif kind == "own_loader_version":
             # Для своей сборки выбрали версию загрузчика — запоминаем, чтобы дальше была та же
             message[1]["loader_version"] = message[2]
@@ -1356,6 +1473,7 @@ def check_messages():
         elif kind == "done":
             if radmin_plate.paused:
                 radmin_plate.unpark()   # на случай, если игра не запустилась из-за ошибки
+            show_stop_button(False)
             set_busy(False)
             progress_bar["value"] = 0
         elif kind == "restart":
@@ -1381,6 +1499,7 @@ def check_messages():
             nick_entry.insert(0, message[1])
             settings["nickname"] = message[1]
             write_settings()
+            refresh_head()
         elif kind == "register_error":
             if register_ui:
                 register_ui["button"].config(state="normal")
@@ -1390,10 +1509,14 @@ def check_messages():
 
 
 window = tk.Tk()
-window.title("Aetherium " + LAUNCHER_VERSION)
+# Запущен не .exe, а launcher.py (тестовая версия из папки проекта) — пишем это в заголовке
+window.title("Aetherium " + LAUNCHER_VERSION + ("" if updater.is_exe() else " (тест)"))
 window.geometry("672x468")   # широкое окно: слева вход, справа Radmin и кнопки «Играть»
 window.resizable(False, False)
 window.configure(bg=BG)
+dark_ui.install_dark_messages()       # тёмные окна сообщений вместо белых системных
+dark_ui.enable_dark_title_bars(window)   # тёмная шапка у всех окон лаунчера
+dark_ui.enable_edit_shortcuts(window)    # Ctrl+V при русской раскладке и правый клик «Вставить» в полях
 
 try:
     move_launcher_files()   # настройки и другие файлы лаунчера — в .aetherium\launcher
@@ -1411,6 +1534,8 @@ PICTURES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__
 logo_image = tk.PhotoImage(file=os.path.join(PICTURES_DIR, "logo.png"))          # лиса 64×64
 icon_image = tk.PhotoImage(file=os.path.join(PICTURES_DIR, "logo_small.png"))    # лиса 32×32
 window.iconphoto(True, icon_image)   # значок в углу окна и на панели задач (и у всех окон лаунчера)
+# Лиса у часов, пока идёт игра (клик по ней — показать лаунчер)
+tray = tray_icon.TrayIcon(os.path.join(PICTURES_DIR, "logo_small.png"), lambda: messages.put(("tray_show",)))
 
 # Расположение — по макету владельца из Excalidraw (x, y — от левого верхнего угла окна, в пикселях).
 # Левая колонка: лиса, «Aetherium», ник, пароль. Правая: плашка Radmin, статус сервера, кнопки «Играть».
@@ -1424,6 +1549,71 @@ tk.Label(window, text="Ник:", font=("Segoe UI", 11), bg=BG, fg=FG).place(x=26
 nick_entry = tk.Entry(window, font=("Segoe UI", 11), bg=FIELD, relief="flat")
 nick_entry.insert(0, settings.get("nickname", ""))
 nick_entry.place(x=90, y=94, width=181, height=23)
+
+# Голова скина справа от ника. Клик — окно «Мой скин» (история, человечек, загрузить новый)
+SKINS_CACHE = os.path.join(LAUNCHER_DIR, "skins")   # скачанные картинки скинов
+head_label = tk.Label(window, text="👤", font=("Segoe UI Symbol", 13), bg=TROUGH, fg=MUTED, cursor="hand2")
+head_label.place(x=279, y=91, width=30, height=30)
+head_state = {"nick": None}
+
+
+def local_skin(nick_name):
+    # Свой скин, положенный в папку сборки (виден себе сразу) — если с GitHub ещё ничего нет
+    folder = os.path.join(pack_game_dir(MAIN_PACK), "aetherium_skins")
+    for name in ("my_skin_slim.png", "my_skin.png"):
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                return f.read()
+    return None
+
+
+def refresh_head(event=None):
+    # Узнаём скин игрока (в фоне) и рисуем его голову
+    nick_name = nick_entry.get().strip()
+    head_state["nick"] = nick_name
+    if not re.fullmatch(NICK_RULE, nick_name):
+        set_head(nick_name, None)
+        return
+
+    def background():
+        data = None
+        try:
+            entry = skins.skin_entry(nick_name)
+            if entry:
+                data = skins.load_picture(entry["file"], SKINS_CACHE)
+        except Exception:
+            pass   # нет связи — попробуем свой скин из папки
+        if data is None and nick_name.lower() == settings.get("nickname", "").lower():
+            data = local_skin(nick_name)
+        messages.put(("call", set_head, nick_name, data))
+
+    threading.Thread(target=background, daemon=True).start()
+
+
+def set_head(nick_name, data):
+    if nick_name != head_state["nick"]:
+        return   # пока качали, ник уже поменяли
+    if data:
+        picture = ImageTk.PhotoImage(skins.head_image(data, 30))
+        head_label.image = picture
+        head_label.config(image=picture, text="")
+    else:
+        head_label.image = None
+        head_label.config(image="", text="👤")
+
+
+def open_my_skin(event=None):
+    nick_name = nick_entry.get().strip()
+    if not re.fullmatch(NICK_RULE, nick_name):
+        messagebox.showinfo("Скин", "Сначала впиши свой ник")
+        return
+    skin_window.open_skin_window(window, nick_name, lambda: pass_entry.get(), [pack_game_dir(p) for p in PACKS],
+                                 SKINS_CACHE, refresh_head)
+
+
+head_label.bind("<Button-1>", open_my_skin)
+nick_entry.bind("<FocusOut>", refresh_head, add="+")
 
 # Строка «Пароль» — show="•" прячет символы
 tk.Label(window, text="Пароль:", font=("Segoe UI", 11), bg=BG, fg=FG).place(x=26, y=128)
@@ -1479,15 +1669,15 @@ radmin_button.lift()   # поверх плашки Radmin
 
 # Статус сервера: строка «● Сервер онлайн · ...» и ники игроков под ней — над кнопками «Играть»
 server_label = tk.Label(window, text="● Проверяю сервер...", font=("Segoe UI", 10), bg=BG, fg=MUTED)
-server_label.place(x=517, y=180, anchor="center")
+server_label.place(x=517, y=178, anchor="center")
 players_label = tk.Label(window, text="", font=("Segoe UI", 8), bg=BG, fg=MUTED, wraplength=287)
-players_label.place(x=517, y=192, anchor="n")
+players_label.place(x=517, y=190, anchor="n")
 
 # Кнопка «Играть»
 play_button = tk.Button(window, text="Играть TerraSouth Arkaim", font=("Segoe UI", 14, "bold"),
                         bg=PLAY, fg=WHITE, activebackground=PLAY_PRESSED, activeforeground=WHITE, relief="flat",
                         command=on_play)
-play_button.place(x=374, y=232, width=287, height=52)
+play_button.place(x=374, y=222, width=287, height=52)
 
 
 # Эффект при наведении мыши: кнопка чуть светлеет, а когда мышь уходит — снова обычная.
@@ -1508,7 +1698,7 @@ play_button.bind("<Leave>", on_play_leave)
 epic_button = tk.Button(window, text="Играть EPIC MINI GAMES", font=("Segoe UI", 12, "bold"),
                         bg=EPIC, fg=WHITE, activebackground=EPIC_PRESSED, activeforeground=WHITE, relief="flat",
                         command=lambda: on_play(EPIC_PACK))
-epic_button.place(x=374, y=294, width=287, height=34)
+epic_button.place(x=374, y=284, width=287, height=34)
 epic_button.bind("<Enter>", lambda event: epic_button.config(bg=EPIC_HOVER)
                  if str(epic_button["state"]) == "normal" else None)
 epic_button.bind("<Leave>", lambda event: epic_button.config(bg=EPIC))
@@ -1517,23 +1707,30 @@ epic_button.bind("<Leave>", lambda event: epic_button.config(bg=EPIC))
 own_pack_var = tk.StringVar()
 own_pack_box = ttk.Combobox(window, textvariable=own_pack_var, state="readonly", font=("Segoe UI", 10),
                             justify="center")
-own_pack_box.place(x=26, y=222, width=180, height=26)
+own_pack_box.place(x=26, y=248, width=180, height=28)
+# Подпись над списком. Зелёная «Играть» стоит на одной высоте с EPIC справа — колонки ровные
+tk.Label(window, text="Свои сборки", font=("Segoe UI", 9), bg=BG, fg=MUTED).place(x=24, y=224)
 
 
 def own_packs():
     return settings.setdefault("own_packs", [])
 
 
+last_own_pack = [None]   # какая своя сборка была выбрана в списке
+NO_OWN_PACKS = "Нет своих сборок"   # надпись в списке, пока сборок нет (создать — кнопкой ⚙)
+
+
 def refresh_own_packs(select=None):
-    # Обновляем выпадающий список; select — какую сборку выбрать
-    titles = [custom_packs.pack_title(pack) for pack in own_packs()]
-    own_pack_box.config(values=titles + [custom_packs.NEW_PACK_ITEM])
-    if select is not None:
-        own_pack_var.set(custom_packs.pack_title(select))
-    elif titles:
-        own_pack_var.set(titles[0])
-    else:
-        own_pack_var.set(custom_packs.NEW_PACK_ITEM)
+    # Обновляем выпадающий список; select — какую сборку выбрать (иначе — ту, что была выбрана)
+    # В списке — только сами сборки. Создать и настроить — кнопкой ⚙ справа
+    packs = own_packs()
+    own_pack_box.config(values=[custom_packs.pack_title(pack) for pack in packs])
+    if select is None and last_own_pack[0] in packs:
+        select = last_own_pack[0]
+    if select is None and packs:
+        select = packs[0]
+    last_own_pack[0] = select
+    own_pack_var.set(custom_packs.pack_title(select) if select is not None else NO_OWN_PACKS)
 
 
 def on_own_pack_created(pack):
@@ -1550,10 +1747,8 @@ def ask_new_pack():
 
 
 def on_own_pack_selected(event):
-    # Выбрали «＋ Создать сборку…» — открываем окно создания, а в списке оставляем прежнюю сборку
-    if own_pack_var.get() == custom_packs.NEW_PACK_ITEM:
-        refresh_own_packs()
-        ask_new_pack()
+    # Выбрали сборку в списке — запоминаем её
+    last_own_pack[0] = chosen_own_pack()
 
 
 own_pack_box.bind("<<ComboboxSelected>>", on_own_pack_selected)
@@ -1577,18 +1772,11 @@ def open_own_mods():
     if pack is None:
         ask_new_pack()
         return
-    # Ползунок памяти на вкладке «Установленные» пишет выбор в сборку (pack["ram"]) — сохраняем настройки
-    mod_manager.open_mod_manager(window, pack, own_pack_dir(pack), max_ram=max_ram, default_ram=settings["ram"],
-                                 on_ram_change=write_settings)
+    mod_manager.open_mod_manager(window, pack, own_pack_dir(pack))
 
 
-def delete_own_pack():
-    pack = chosen_own_pack()
-    if pack is None:
-        return
-    if not messagebox.askyesno("Удалить сборку", "Удалить сборку «" + pack["name"] + "»?\n\n"
-                               "Её моды, миры и настройки тоже удалятся."):
-        return
+def remove_own_pack(pack):
+    # Удаляем сборку из списка и её папку (без вопросов — спрашивают те, кто вызывает)
     own_packs().remove(pack)
     write_settings()
     # Удаляем папку, только если она лежит прямо внутри packs\personal — чтобы не стереть лишнего
@@ -1598,10 +1786,193 @@ def delete_own_pack():
     refresh_own_packs()
 
 
-own_mods_button = tk.Button(window, text="Моды", font=("Segoe UI", 10, "bold"), bg=TROUGH, fg=FG,
-                            activebackground=ACCENT, activeforeground=WHITE, relief="flat", cursor="hand2",
-                            command=open_own_mods)
-own_mods_button.place(x=211, y=222, width=60, height=26)
+def delete_own_pack():
+    pack = chosen_own_pack()
+    if pack is None:
+        return
+    if not messagebox.askyesno("Удалить сборку", "Удалить сборку «" + pack["name"] + "»?\n\n"
+                               "Её моды, миры и настройки тоже удалятся."):
+        return
+    remove_own_pack(pack)
+
+
+def own_pack_has_mods(pack):
+    mods_dir = os.path.join(own_pack_dir(pack), "mods")
+    return os.path.isdir(mods_dir) and any(name.endswith((".jar", ".jar.disabled")) for name in os.listdir(mods_dir))
+
+
+# ---------- Поделиться сборкой и добавить чужую (pack_share.py) ----------
+
+def run_pack_task(work):
+    # Долгая работа со сборкой (скачивание модов) — в фоне. Кнопки «Играть» пока выключены.
+    # work(say) делает дело; say(текст) — надпись внизу окна
+    set_busy(True)
+
+    def background():
+        try:
+            work(lambda text: messages.put(("status", text)))
+        except Exception as error:
+            messages.put(("error", str(error)))
+        messages.put(("done",))
+
+    threading.Thread(target=background, daemon=True).start()
+
+
+def new_own_pack(name, minecraft, loader, loader_version=None):
+    # Новая своя сборка с незанятым названием и папкой (в список она попадёт после скачивания)
+    names = [p["name"].lower() for p in own_packs()]
+    title, number = name, 2
+    while title.lower() in names:
+        title = "{} ({})".format(name, number)
+        number += 1
+    folder, number = custom_packs.folder_name(title), 2
+    while os.path.exists(os.path.join(PERSONAL_PACKS_DIR, folder)):
+        folder = custom_packs.folder_name(title) + "_" + str(number)
+        number += 1
+    pack = {"name": title, "folder": folder, "minecraft": minecraft, "loader": loader}
+    if loader_version:
+        pack["loader_version"] = loader_version
+    return pack
+
+
+def finish_import(pack, failed):
+    # Сборка скачана — добавляем её в список (вызывается в главном потоке)
+    own_packs().append(pack)
+    write_settings()
+    refresh_own_packs(select=pack)
+    text = "Сборка «{}» добавлена: Minecraft {} · {}.".format(pack["name"], pack["minecraft"], pack["loader"])
+    if failed:
+        text += "\n\nНе получилось поставить ({}):\n".format(len(failed)) + "\n".join(failed[:15])
+        if len(failed) > 15:
+            text += "\n…и ещё {}".format(len(failed) - 15)
+        text += "\n\nИх можно найти в окне «Моды» → «Найти моды»."
+    messagebox.showinfo("Сборка добавлена", text)
+
+
+def import_pack(make_pack, install):
+    # Общая часть для «по коду» и «из файла»: создать папку, поставить моды, добавить в список.
+    # Если что-то сломалось посередине — убираем недоделанную папку
+    def work(say):
+        pack = make_pack(say)
+        pack_dir = own_pack_dir(pack)
+        os.makedirs(os.path.join(pack_dir, "mods"), exist_ok=True)
+        try:
+            failed = install(pack, pack_dir, say)
+        except Exception:
+            shutil.rmtree(pack_dir, ignore_errors=True)
+            raise
+        messages.put(("call", finish_import, pack, failed))
+        say("Сборка «" + pack["name"] + "» готова")
+
+    run_pack_task(work)
+
+
+def import_by_code():
+    code = simpledialog.askstring("Добавить сборку по коду", "Код сборки, который тебе прислали:")
+    if not code or not code.strip():
+        return
+    data = {}
+
+    def make_pack(say):
+        say("Ищу сборку по коду...")
+        data["share"] = pack_share.load_share(code)
+        share = data["share"]
+        return new_own_pack(share["name"], share["minecraft"], share["loader"], share.get("loader_version"))
+
+    import_pack(make_pack, lambda pack, pack_dir, say: pack_share.install_share(data["share"], pack_dir, say))
+
+
+def import_from_file():
+    path = filedialog.askopenfilename(title="Файл сборки Modrinth или CurseForge",
+                                      filetypes=[("Файл сборки", "*.mrpack *.zip"), ("Все файлы", "*.*")])
+    if not path:
+        return
+    data = {}
+
+    def make_pack(say):
+        say("Читаю файл сборки...")
+        data["info"] = info = pack_share.read_pack_file(path)
+        if not info.get("minecraft"):
+            raise RuntimeError("В файле сборки не указана версия Minecraft")
+        return new_own_pack(info["name"], info["minecraft"], info["loader"], info.get("loader_version"))
+
+    import_pack(make_pack, lambda pack, pack_dir, say: pack_share.install_pack_file(path, data["info"], pack,
+                                                                                    pack_dir, say))
+
+
+def share_own_pack(pack):
+    # «Поделиться»: код, по которому друг добавит такую же сборку
+    author = settings.get("nickname", "")
+
+    def work(say):
+        code, missing = pack_share.make_share(pack, own_pack_dir(pack), author, say)
+        messages.put(("call", show_share_code, pack, code, missing))
+        say("Код сборки: " + code)
+
+    run_pack_task(work)
+
+
+def show_share_code(pack, code, missing):
+    dark_ui.copy_to_clipboard(window, code)   # код сразу можно вставить в Discord (Ctrl+V)
+    text = "Код скопирован в буфер обмена"
+    if missing:
+        text += ("\n\nЭти моды передать нельзя (их нет на Modrinth — ты ставил их вручную), "
+                 "их придётся отправить файлами:\n" + "\n".join(missing[:15]))
+    messagebox.showinfo("Поделиться сборкой", text)
+
+
+def open_manage_packs():
+    # Окно «Управление сборками»: переименовать, сменить версию, загрузчик и память, удалить
+    colors = {"bg": BG, "fg": FG, "muted": MUTED, "field": FIELD, "accent": ACCENT, "white": WHITE,
+              "trough": TROUGH, "light_blue": LIGHT_BLUE}
+
+    def saved(pack):
+        write_settings()
+        refresh_own_packs(select=pack)
+
+    def open_mods(pack):
+        refresh_own_packs(select=pack)
+        open_own_mods()
+
+    actions = {"save": saved, "delete": remove_own_pack, "mods": open_mods, "has_mods": own_pack_has_mods,
+               "folder": lambda pack: (os.makedirs(own_pack_dir(pack), exist_ok=True),
+                                       os.startfile(own_pack_dir(pack))),
+               "create": ask_new_pack, "share": share_own_pack, "import_code": import_by_code,
+               "import_file": import_from_file}
+    custom_packs.open_manage_dialog(window, colors, own_packs(), max_ram, settings["ram"], actions,
+                                    select=chosen_own_pack())
+
+
+# Кнопка-значок ⚙ справа от списка — «Управление сборками» (моды — там же, кнопкой «Моды…»).
+# Размер как у прежней кнопки «Моды». При наведении внизу окна подсказка, что это за кнопка
+def open_manage_or_create():
+    if own_packs():
+        open_manage_packs()
+    else:
+        ask_new_pack()   # своих сборок ещё нет — сразу предлагаем создать
+
+
+manage_button = tk.Button(window, text="⚙", font=("Segoe UI Symbol", 13), bg=TROUGH, fg=FG,
+                          activebackground=ACCENT, activeforeground=WHITE, relief="flat", cursor="hand2",
+                          command=open_manage_or_create)
+manage_button.place(x=211, y=248, width=60, height=28)
+hint_before = [""]
+
+
+def show_manage_hint(event):
+    hint_before[0] = status_label.cget("text")
+    status_label.config(text="Управление своими сборками: название, версия, память, моды, удаление")
+    manage_button.config(bg=ACCENT)
+
+
+def hide_manage_hint(event):
+    if status_label.cget("text").startswith("Управление своими сборками"):
+        status_label.config(text=hint_before[0])
+    manage_button.config(bg=TROUGH)
+
+
+manage_button.bind("<Enter>", show_manage_hint)
+manage_button.bind("<Leave>", hide_manage_hint)
 
 # Правый клик по списку своих сборок — меню
 own_pack_menu = tk.Menu(window, tearoff=0, font=("Segoe UI", 10), bg=TROUGH, fg=FG,
@@ -1609,6 +1980,7 @@ own_pack_menu = tk.Menu(window, tearoff=0, font=("Segoe UI", 10), bg=TROUGH, fg=
 own_pack_menu.add_command(label="Моды", command=open_own_mods)
 own_pack_menu.add_command(label="Открыть папку",
                           command=lambda: chosen_own_pack() and os.startfile(own_pack_dir(chosen_own_pack())))
+own_pack_menu.add_command(label="Управление сборками", command=open_manage_packs)
 own_pack_menu.add_separator()
 own_pack_menu.add_command(label="Удалить сборку", command=delete_own_pack)
 own_pack_box.bind("<Button-3>", lambda event: chosen_own_pack() and own_pack_menu.tk_popup(event.x_root,
@@ -1627,7 +1999,7 @@ def on_own_play():
 own_play_button = tk.Button(window, text="Играть", font=("Segoe UI", 12, "bold"),
                             bg=BETA, fg=WHITE, activebackground=BETA_PRESSED, activeforeground=WHITE,
                             relief="flat", command=on_own_play)
-own_play_button.place(x=26, y=258, width=245, height=30)
+own_play_button.place(x=26, y=284, width=245, height=34)
 own_play_button.bind("<Enter>", lambda event: own_play_button.config(bg=BETA_HOVER)
                      if str(own_play_button["state"]) == "normal" else None)
 own_play_button.bind("<Leave>", lambda event: own_play_button.config(bg=BETA))
@@ -1644,7 +2016,7 @@ beta_button.bind("<Leave>", lambda event: beta_button.config(bg=BETA))
 def show_beta_button():
     # Бета-режим включён — кнопка StrongMine под EPIC; выключен — прячем
     if settings["beta"]:
-        beta_button.place(x=374, y=338, width=287, height=34)
+        beta_button.place(x=374, y=328, width=287, height=34)
     else:
         beta_button.place_forget()
 
@@ -1799,12 +2171,36 @@ style.configure("Horizontal.TProgressbar", background=LIGHT_BLUE, troughcolor=TR
                 bordercolor=BG, lightcolor=LIGHT_BLUE, darkcolor=LIGHT_BLUE)
 # Выпадающие списки (окно «Настройки Minecraft») — светло-серые, как поля ввода
 style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, arrowcolor=BG)
+# foreground — цвет текста. Тема clam делает его белым, пока список «в фокусе» (после выбора),
+# и на светлом поле текст пропадал. Поэтому текст всегда чёрный
 style.map("TCombobox", fieldbackground=[("readonly", FIELD)], selectbackground=[("readonly", FIELD)],
-          selectforeground=[("readonly", "black")])
-progress_bar = ttk.Progressbar(window, mode="determinate")
-progress_bar.place(x=24, y=398, width=637, height=11)
+          selectforeground=[("readonly", "black")], foreground=[("readonly", "black")])
+# Полоска загрузки с процентами посередине (dark_ui.PercentBar) и текст под ней
+progress_bar = dark_ui.PercentBar(window)
+progress_bar.place(x=24, y=390, width=637, height=16)
 status_label = tk.Label(window, text="Готов к запуску", font=("Segoe UI", 9), bg=BG, fg=MUTED)
 status_label.place(x=336, y=430, anchor="center")
+
+# «Остановить» — справа под полоской, видна только пока идёт проверка или скачивание
+stop_button = tk.Button(window, text="✕ Остановить", font=("Segoe UI", 9), bg=BG, fg=MUTED,
+                        activebackground=BG, activeforeground=WHITE, relief="flat", bd=0, cursor="hand2",
+                        command=lambda: request_stop())
+stop_button.bind("<Enter>", lambda event: stop_button.config(fg=WHITE))
+stop_button.bind("<Leave>", lambda event: stop_button.config(fg=MUTED))
+
+
+def show_stop_button(visible):
+    if visible:
+        stop_button.config(text="✕ Остановить", state="normal")
+        stop_button.place(x=661, y=430, anchor="e")
+    else:
+        stop_button.place_forget()
+
+
+def request_stop():
+    # Просим фоновую работу остановиться: она заметит это при следующем шаге
+    stop_requested.set()
+    stop_button.config(text="Останавливаю...", state="disabled")
 
 # Плашка Radmin: находим окно Radmin (если не запущен — запускаем) и держим его в рамке
 radmin_plate = radmin_embed.RadminPlate(radmin_frame)
@@ -1832,6 +2228,53 @@ if radmin_embed.is_installed():
 else:
     radmin_info.config(text="Radmin VPN не установлен")
     radmin_button.place_forget()
+
+# Объявление от админа — слева внизу, под своими сборками (пишется в админ-панели → «Игроки» → «Объявление»)
+announcement_label = tk.Label(window, text="", font=("Segoe UI", 9), bg=BG, fg="#f0b429", justify="left",
+                              anchor="nw", wraplength=245)
+
+
+def show_announcement(value):
+    if value:
+        announcement_label.config(text="📢 " + value["text"] + "\n— " + value.get("author", ""))
+        announcement_label.place(x=26, y=328, width=245, height=56)
+    else:
+        announcement_label.place_forget()
+
+
+def add_hover_hint(widget, make_text):
+    # При наведении на кнопку — подсказка в строке внизу окна (make_text() — какой текст),
+    # мышь ушла — возвращаем прежний текст. add="+" — не мешаем подсветке кнопки
+    before = [""]
+
+    def enter(event):
+        text = make_text()
+        if text and str(widget["state"]) == "normal":
+            before[0] = status_label.cget("text")
+            status_label.config(text=text)
+            widget.hint_text = text
+
+    def leave(event):
+        if getattr(widget, "hint_text", None) and status_label.cget("text") == widget.hint_text:
+            status_label.config(text=before[0])
+        widget.hint_text = None
+
+    widget.bind("<Enter>", enter, add="+")
+    widget.bind("<Leave>", leave, add="+")
+
+
+def playtime_hint(pack):
+    # Время считается с версии 2.1: раньше лаунчер его не записывал
+    seconds = playtime_of(pack)
+    if seconds < 60:
+        return "В " + pack["name"] + " ещё не играл"
+    return "Наиграно в " + pack["name"] + ": " + played_text(seconds)
+
+
+add_hover_hint(play_button, lambda: playtime_hint(MAIN_PACK))
+add_hover_hint(epic_button, lambda: playtime_hint(EPIC_PACK))
+add_hover_hint(beta_button, lambda: playtime_hint(STRONGMINE_PACK))
+add_hover_hint(own_play_button, lambda: playtime_hint(chosen_own_pack()) if chosen_own_pack() else "")
 
 show_beta_button()   # в бета-режиме сразу видна кнопка StrongMine
 refresh_own_packs()  # список своих сборок
@@ -1863,5 +2306,6 @@ if old_file:
 if not settings.get("nickname"):
     window.after(900, open_register, True)
 
+window.after(300, refresh_head)   # голова скина рядом с ником
 check_messages()     # начинаем проверять «почтовый ящик»
 window.mainloop()    # показываем окно и ждём действий игрока

@@ -74,6 +74,49 @@ def save_players(players, sha, message):
     return response.status_code
 
 
+# ---------- Другие файлы в репозитории аккаунтов (объявление, общие сборки) ----------
+
+def read_repo_json(path):
+    # Читаем JSON-файл path из репозитория аккаунтов. Возвращаем (данные, sha) или (None, None), если файла нет
+    url = "https://api.github.com/repos/" + REPO + "/contents/" + path
+    response = requests.get(url, headers=github_headers(), timeout=30)
+    if response.status_code == 404:
+        return None, None
+    response.raise_for_status()
+    data = response.json()
+    return json.loads(base64.b64decode(data["content"]).decode("utf-8")), data["sha"]
+
+
+def write_repo_json(path, value, message, sha=None):
+    # Записываем JSON-файл path в репозиторий аккаунтов (sha — версия файла, если он уже есть)
+    url = "https://api.github.com/repos/" + REPO + "/contents/" + path
+    text = json.dumps(value, indent=2, ensure_ascii=False)
+    body = {"message": message, "content": base64.b64encode(text.encode("utf-8")).decode("ascii")}
+    if sha:
+        body["sha"] = sha
+    response = requests.put(url, headers=github_headers(), json=body, timeout=30)
+    if response.status_code not in (200, 201):
+        raise RuntimeError("GitHub не принял изменения (код " + str(response.status_code) + ")")
+
+
+ANNOUNCEMENT_FILE = "announcement.json"   # объявление от админа, его видят все в лаунчере
+
+
+def get_announcement():
+    # {"text": "...", "author": "HE_MAKC"} или None, если объявления нет
+    value, sha = read_repo_json(ANNOUNCEMENT_FILE)
+    if value and value.get("text", "").strip():
+        return value
+    return None
+
+
+def set_announcement(text, author):
+    # Пустой text — убрать объявление
+    value, sha = read_repo_json(ANNOUNCEMENT_FILE)
+    write_repo_json(ANNOUNCEMENT_FILE, {"text": text.strip(), "author": author},
+                    ("Объявление: " + text.strip())[:200] if text.strip() else "Объявление убрано", sha)
+
+
 def find_player(players, nick):
     # Ник ищем без учёта больших/маленьких букв: HE_MAKC и he_makc — один игрок
     for player in players:
@@ -118,8 +161,13 @@ def register(nickname, password):
     change_players(add, "Регистрация " + nickname)
 
 
-def set_password(nickname, password):
-    # Для админа: задать новый пароль (или создать аккаунт, если его нет)
+def set_password(nickname, password, by_nick=None):
+    # Для админа: задать новый пароль (или создать аккаунт, если его нет).
+    # by_nick — кто меняет (админ-панель передаёт ник админа). Пароль хозяина может менять
+    # только сам хозяин: иначе другой админ сбросил бы его и вошёл под его ником.
+    if is_owner(nickname) and by_nick is not None and not is_owner(by_nick):
+        raise RuntimeError("Нельзя")
+
     def change(players):
         salt = secrets.token_hex(16)
         player = find_player(players, nickname)

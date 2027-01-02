@@ -81,8 +81,9 @@ def setup_styles():
     style.configure("Admin.Vertical.TScrollbar", background=TROUGH, troughcolor=PANEL,
                     bordercolor=PANEL, arrowcolor=FG, relief="flat")
     style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, arrowcolor=BG)
+    # foreground — текст всегда чёрный (тема clam делает его белым, пока список в фокусе)
     style.map("TCombobox", fieldbackground=[("readonly", FIELD)], selectbackground=[("readonly", FIELD)],
-              selectforeground=[("readonly", "black")])
+              selectforeground=[("readonly", "black")], foreground=[("readonly", "black")])
 
 
 def make_button(parent, text, command, color=ACCENT, hover=ACCENT_HOVER):
@@ -668,13 +669,16 @@ def build_players_tab(tab, my_nick):
         player = chosen()
         if player is None:
             return
+        if accounts.is_owner(player["nick"]) and not accounts.is_owner(my_nick):
+            return   # пароль хозяина меняет только он сам — молча ничего не делаем
         values = small_dialog(tab, "Новый пароль", [("Новый пароль для " + player["nick"] + ":", True, "")], "Сохранить")
         if not values:
             return
         if len(values[0]) < 4:
             messagebox.showwarning("Пароль", "Пароль должен быть хотя бы 4 символа", parent=tab)
             return
-        do(lambda: accounts.set_password(player["nick"], values[0]), "Пароль " + player["nick"] + " изменён")
+        do(lambda: accounts.set_password(player["nick"], values[0], by_nick=my_nick),
+           "Пароль " + player["nick"] + " изменён")
 
     def remove(event=None):
         player = chosen()
@@ -696,6 +700,31 @@ def build_players_tab(tab, my_nick):
         button = make_button(bar, text, command, color, hover)
         button.pack(side="left", padx=(0, 8))
         buttons.append(button)
+
+    def announcement():
+        # «Объявление»: строка, которую все увидят в лаунчере (например «Сегодня в 20:00 играем в EPIC»).
+        # Сначала в фоне узнаём текущее объявление, потом даём его поправить. Пустое — убрать.
+        if state["busy"]:
+            return
+        set_busy("Загружаю объявление...")
+
+        def loaded(current):
+            set_free()
+            status.done("")
+            old = current["text"] if current else ""
+            values = small_dialog(tab, "Объявление для всех",
+                                  [("Текст (пусто — убрать объявление):", False, old)], "Сохранить")
+            if values is None or values[0].strip() == old.strip():
+                return
+            text = values[0]
+            do(lambda: accounts.set_announcement(text, my_nick),
+               "Объявление сохранено — игроки увидят его в лаунчере" if text.strip() else "Объявление убрано")
+
+        run_in_background(tab, accounts.get_announcement, loaded, failed)
+
+    announce_button = make_button(bar, "📢  Объявление", announcement, TROUGH, TROUGH_HOVER)
+    announce_button.pack(side="right")
+    buttons.append(announce_button)
 
     menu = tk.Menu(tab, tearoff=0, bg=TROUGH, fg=FG, activebackground=ACCENT, activeforeground=WHITE,
                    font=("Segoe UI", 10))
